@@ -32,6 +32,7 @@ namespace AITeam
         {
             Directory.CreateDirectory(DataDir);
             Rules.Ensure();
+            new Thread(McpSetup.PreparePython) { IsBackground = true }.Start();
             Updater.StartChecker();
             // --resume "<작업 폴더>" <runId> : 관리자 권한으로 다시 열렸을 때 멈췄던 작업 이어서
             string resumeDir = null, resumeId = null;
@@ -441,6 +442,7 @@ namespace AITeam
                 if (path == "/api/sessions") { SendJson(res, Sessions.List(Q(req, "dir"))); return; }
                 if (path == "/api/session") { SendJson(res, Sessions.Get(Q(req, "dir"), Q(req, "id"), Q(req, "kind") ?? "team")); return; }
                 if (path == "/api/leave" && req.HttpMethod == "GET") { SendJson(res, Team.I.LeavesJson()); return; }
+                if (path == "/api/presets" && req.HttpMethod == "GET") { SendJson(res, Presets.All()); return; }
                 if (path == "/api/mcp" && req.HttpMethod == "GET") { SendJson(res, McpSetup.Status()); return; }
                 if (path == "/migrate")
                 {
@@ -538,12 +540,34 @@ namespace AITeam
                             if (Directory.Exists(folder)) attachmentPaths.AddRange(Directory.GetFiles(folder));
                         }
                         Team.I.OpenResults = Json.Str(j, "openResults") != "False";
+                        Team.I.Chatter = Json.Str(j, "chatter") == "True";
+                        Team.I.CrossCheckRecovery = Json.Str(j, "crossCheck") == "True";
+                        Team.I.Preset = Presets.Get(Json.Str(j, "preset"));
                         var err = Team.I.Start(Json.Str(j, "prompt") ?? "", Json.Str(j, "workdir") ?? "", wanted, Json.Str(j, "leader") ?? "claude", autoFlag, Json.Get(j, "settings"), Json.Str(j, "previous"), Json.Str(j, "mode"), attachmentPaths,
                             Json.Str(j, "remember") != "False", Json.Str(j, "approve") == "True", Json.Str(j, "review"),
                             Json.Str(j, "thinkOnly") != "False", Json.Str(j, "autoEffort") != "False");
                         var d = new Dictionary<string, object>(); d["error"] = err; SendJson(res, d); return;
                     }
                     if (path == "/api/stop") { Team.I.Stop(); SendJson(res, true); return; }
+                    if (path == "/api/note") { SendJson(res, new { error = Team.I.AddNote(Json.Str(j, "text")) }); return; } // 진행 중 추가 지시
+                    if (path == "/api/presets") { SendJson(res, new { error = Presets.Save(Json.Get(j, "presets")) }); return; }
+                    if (path == "/api/preset-suggest")
+                    {
+                        var cl = Team.I.GetAgents(false).FirstOrDefault(a => a.Id == "claude");
+                        var mcpNames = string.Join(", ", Team.I.GetAgents(false).SelectMany(a => a.McpNames).Distinct().ToArray());
+                        SendJson(res, Presets.Suggest(cl, Json.Str(j, "name") ?? "", Json.Str(j, "desc"), mcpNames)); return;
+                    }
+                    if (path == "/api/notify")
+                    {
+                        // 화면을 안 보고 있을 때 중요한 소식(질문·승인·완료·오류)을 윈도우 알림으로
+                        var nt = Json.Str(j, "title") ?? "AI 팀 사무실"; var nx = Json.Str(j, "text") ?? "";
+                        if (nt.Length > 60) nt = nt.Substring(0, 60); if (nx.Length > 220) nx = nx.Substring(0, 220) + "…";
+                        if (ui != null && tray != null && nx.Length > 0) ui.BeginInvoke((Action)(() => { try { tray.ShowBalloonTip(6000, nt, nx, ToolTipIcon.Info); } catch { } }));
+                        SendJson(res, true); return;
+                    }
+                    if (path == "/api/help") { SendJson(res, new { error = Team.I.AnswerHelp(Json.Str(j, "id"), Json.Str(j, "answer")) }); return; }
+                    if (path == "/api/resume") { SendJson(res, new { error = Team.I.Resume(Json.Str(j, "dir"), Json.Str(j, "id")) }); return; }
+                    if (path == "/api/python") { new Thread(McpSetup.PreparePython) { IsBackground = true }.Start(); SendJson(res, true); return; }
                     if (path == "/api/approve")
                     {
                         var d = new Dictionary<string, object>();
@@ -573,7 +597,7 @@ namespace AITeam
                     }
                     if (path == "/api/mcp-install")
                     {
-                        var d = new Dictionary<string, object>(); d["report"] = Team.I.InstallMcp(); var st = McpSetup.Status(); d["ok"] = st["ready"]; d["status"] = st;
+                        var d = new Dictionary<string, object>(); d["report"] = Team.I.InstallMcp(); var st = McpSetup.Status(); d["ok"] = st["officeReady"]; d["status"] = st;
                         SendJson(res, d); return;
                     }
                     if (path == "/api/open-file")

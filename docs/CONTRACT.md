@@ -77,7 +77,10 @@ tasks[]: 기존 + effort, effortWhy, prevOwner, denials[], attempts
 ## 7. 규칙 파일
 - GET /api/rules → `{ team: 경로, pc: 경로 }` ; POST /api/open-file `{ path }` (메모장으로 열기)
 
-## 8. 3D 사무실 API (office.js가 제공, ui.html이 호출)
+## 8. 사무실 API (office.js가 제공, ui.html이 호출) — 2026-12-04부터 픽셀 2D 사무실
+- 픽셀 사무실은 `officeAPI.pixel = true`, `officeAPI.hairStyles()`(머리 모양 이름 목록), `officeAPI.debug()`(점검용 위치·목적지)를 더 준다.
+- 3D 전용 기능(uploadModel·clips·xray)은 이름만 남아 있고 동작하지 않는다(화면은 pixel이면 숨김).
+- 그림 데이터: `src/pixelPack.json` (원본 `vendor/pixtuoid/sprites`, 다시 만들기: `node tools/build-pixel-pack.js`)
 - `window.updateOfficeScene(agentState, events, state, extra)` — 기존. agentState[id].leave / fatigue / quotaOut / busy 를 보고 행동을 정한다.
 - `window.officeAPI` 기존 기능 유지(getProfile, setProfile, resetProfile, uploadModel, clips, hasModel, clearModel, room, setRoom, view, firstPerson, lounge, isLounge, xray, portrait, select, defaults, agents)
 - 추가: `officeAPI.setTheme(name)` — 화면 테마(dark|light|warm|navy|forest)에 맞춰 사무실 분위기(조명·바닥·벽)를 바꾼다.

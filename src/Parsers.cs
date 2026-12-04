@@ -23,7 +23,7 @@ namespace AITeam
                 o.Contains("access is denied") || o.Contains("access denied") || o.Contains("operation not permitted") ||
                 o.Contains("requires approval") || o.Contains("blocked by sandbox") || o.Contains("액세스가 거부") || o.Contains("권한이 없"))
             {
-                var d = Short((what ?? "") + " — " + output, 220);
+                var d = Short((what ?? "") + " — " + output, 2000);
                 if (!Denials.Contains(d)) Denials.Add(d);
             }
         }
@@ -113,7 +113,8 @@ namespace AITeam
             {
                 foreach (var pd in Json.Arr(ev, "permission_denials"))
                 {
-                    var d = "권한 거부 — " + (Json.Str(pd, "tool_name") ?? "도구");
+                    var d = "CLI 도구 승인 거부 — " + (Json.Str(pd, "tool_name") ?? "도구")
+                        + " (tool_use_id: " + (Json.Str(pd, "tool_use_id") ?? "미제공") + ")";
                     if (!Denials.Contains(d)) Denials.Add(d);
                 }
                 InTok = Json.Num(ev, "usage", "input_tokens") + Json.Num(ev, "usage", "cache_read_input_tokens") + Json.Num(ev, "usage", "cache_creation_input_tokens");

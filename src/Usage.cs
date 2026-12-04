@@ -81,6 +81,7 @@ namespace AITeam
         // ───── 정확한 사용량: 각 CLI의 공식 /usage 명령 (토큰을 쓰지 않음) ─────
         static Dictionary<string, object> claudeCli, geminiCli, codexCache;
         static long lastRefresh;
+        static readonly object refreshSync = new object();
         static string claudePath, agyPath;
 
         public static void SetPaths(string claude, string agy) { lock (sync) { claudePath = claude; agyPath = agy; } }
@@ -100,12 +101,39 @@ namespace AITeam
 
         public static void Refresh()
         {
+            lock (refreshSync)
+            {
             string cp, ap; lock (sync) { cp = claudePath; ap = agyPath; }
             Dictionary<string, object> c = null, g = null;
             if (cp != null) c = ClaudeUsage(cp);
             if (ap != null) g = GeminiUsage(ap);
             var x = Codex();
-            lock (sync) { if (c != null) claudeCli = c; if (g != null) geminiCli = g; codexCache = x; lastRefresh = Team.Now(); }
+            if (c == null && cp != null) c = ClaudeUsage(cp);
+            if (g == null && ap != null) g = GeminiUsage(ap);
+            lock (sync) { claudeCli = c; geminiCli = g; codexCache = x; lastRefresh = Team.Now(); }
+            }
+        }
+
+        // 코덱스 사용량은 기록 파일만 읽으면 되니, 아직 안 읽었으면 바로 읽어 둔다 (클로드 /usage 조회를 기다리지 않음)
+        static void EnsureCodex(string agent)
+        {
+            if (agent != "codex") return;
+            bool need; lock (sync) need = codexCache == null;
+            if (!need) return;
+            var c = Codex();
+            lock (sync) if (codexCache == null && c.Count > 0) codexCache = c;
+        }
+
+        public static bool NeedsAdvice(string agent)
+        {
+            EnsureCodex(agent);
+            lock (sync)
+            {
+                var u = agent == "claude" ? claudeCli : agent == "gemini" ? geminiCli : codexCache;
+                // 코덱스는 /usage 명령이 없어 '마지막 기록'을 쓴다. 기록이 오래됐어도 초기화 전이면 그 값이 유효하다
+                bool stale = agent != "codex" && Team.Now() - Json.Num(u, "seen") > 10 * 60000;
+                return u == null || stale || !Json.Arr(u, "windows").Any(w => Json.Get(w, "used") != null && Json.Num(w, "resetsAt") > Team.Now());
+            }
         }
 
         static Dictionary<string, object> Window(string label, double used, long resetsAt)
@@ -176,6 +204,7 @@ namespace AITeam
         // 바닥 여부: (바닥났는지, 다시 쓸 수 있는 시각 ms). 제미나이는 Gemini 그룹만 바닥이면 'gemini-group' 로 따로 알린다
         public static Tuple<bool, long> Exhausted(string agent)
         {
+            EnsureCodex(agent);
             Dictionary<string, object> u;
             lock (sync) u = agent == "claude" ? claudeCli : agent == "gemini" ? geminiCli : codexCache;
             if (u == null) return Tuple.Create(false, 0L);
@@ -187,6 +216,15 @@ namespace AITeam
                 return Tuple.Create(!anyLeft, full.Count > 0 ? full.Min(w => Json.Num(w, "resetsAt")) : 0L);
             }
             return Tuple.Create(full.Count > 0, full.Count > 0 ? full.Max(w => Json.Num(w, "resetsAt")) : 0L);
+        }
+
+        // 그 AI의 사용량을 마지막으로 읽은(기록된) 시각 ms. 없으면 0
+        public static long SeenOf(string agent)
+        {
+            EnsureCodex(agent);
+            Dictionary<string, object> u;
+            lock (sync) u = agent == "claude" ? claudeCli : agent == "gemini" ? geminiCli : codexCache;
+            return u == null ? 0 : Json.Num(u, "seen");
         }
 
         // 제미나이: Gemini 모델 그룹이 바닥났지만 Claude·GPT 그룹이 남았는지
@@ -228,7 +266,15 @@ namespace AITeam
                 res["tokens"] = tk;
                 res["refreshed"] = lastRefresh;
             }
-            res["codex"] = codexCache ?? Codex();
+            EnsureCodex("codex");
+            lock (sync) res["codex"] = codexCache ?? new Dictionary<string, object>();
+            foreach (var id in Agents.Order)
+            {
+                var entry = res.ContainsKey(id) ? res[id] as Dictionary<string, object> : null;
+                entry = entry != null ? new Dictionary<string, object>(entry) : new Dictionary<string, object>();
+                if (NeedsAdvice(id)) { entry["windows"] = new List<object>(); entry["needsAdvice"] = true; }
+                res[id] = entry;
+            }
             return res;
         }
 
@@ -241,23 +287,11 @@ namespace AITeam
                 if (string.IsNullOrEmpty(home)) home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
                 var dir = Path.Combine(home, "sessions");
                 if (!Directory.Exists(dir)) return res;
-                // 날짜 폴더(년/월/일) 최신순으로 몇 개만 본다
-                var files = new List<FileInfo>();
-                foreach (var y in Directory.GetDirectories(dir).OrderByDescending(x => x).Take(2))
-                    foreach (var m in Directory.GetDirectories(y).OrderByDescending(x => x).Take(2))
-                        foreach (var d in Directory.GetDirectories(m).OrderByDescending(x => x).Take(3))
-                            files.AddRange(new DirectoryInfo(d).GetFiles("*.jsonl"));
-                foreach (var f in files.OrderByDescending(x => x.LastWriteTimeUtc).Take(6))
+                var best = LatestCodexRate(dir);
+                if (best == null) return res;
                 {
-                    string[] lines;
-                    using (var s = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    using (var r = new StreamReader(s, Encoding.UTF8)) lines = r.ReadToEnd().Split('\n');
-                    for (int i = lines.Length - 1; i >= 0; i--)
-                    {
-                        if (lines[i].IndexOf("\"rate_limits\"", StringComparison.Ordinal) < 0) continue;
-                        var ev = Json.Parse(lines[i]);
-                        var rl = Json.Get(ev, "payload", "rate_limits");
-                        if (rl == null || Json.Get(rl, "primary") == null) continue;
+                    { // (기존 형식 유지)
+                        var ev = best; var rl = Json.Get(ev, "payload", "rate_limits");
                         var wins = new List<object>();
                         foreach (var key in new[] { "primary", "secondary" })
                         {
@@ -284,6 +318,39 @@ namespace AITeam
             }
             catch { }
             return res;
+        }
+
+        // 코덱스 세션 기록 전체에서 '파일 안에 적힌 시각(timestamp)'이 가장 늦은 사용량 기록을 고른다.
+        //  날짜 폴더를 몇 개로 자르지 않는다. 기록 시각은 파일을 마지막으로 쓴 시각보다 늦을 수 없으므로,
+        //  수정시각이 지금까지 찾은 가장 늦은 기록보다 이른 파일은 열어 볼 필요가 없다(읽는 양만 줄이고 결과는 같다).
+        internal static object LatestCodexRate(string dir)
+        {
+            object best = null; DateTime bestTs = DateTime.MinValue;
+            var files = new DirectoryInfo(dir).GetFiles("*.jsonl", SearchOption.AllDirectories).OrderByDescending(x => x.LastWriteTimeUtc);
+            foreach (var f in files)
+            {
+                if (best != null && f.LastWriteTimeUtc < bestTs.AddMinutes(-1)) break;
+                string[] lines;
+                try
+                {
+                    using (var s = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var r = new StreamReader(s, Encoding.UTF8)) lines = r.ReadToEnd().Split('\n');
+                }
+                catch { continue; }
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    if (lines[i].IndexOf("\"rate_limits\"", StringComparison.Ordinal) < 0) continue;
+                    var ev = Json.Parse(lines[i]);
+                    var rl = Json.Get(ev, "payload", "rate_limits");
+                    if (rl == null || Json.Get(rl, "primary") == null) continue;
+                    DateTime ts;
+                    if (!DateTime.TryParse(Json.Str(ev, "timestamp"), null, System.Globalization.DateTimeStyles.RoundtripKind, out ts)) continue;
+                    ts = ts.ToUniversalTime();
+                    if (ts > bestTs) { bestTs = ts; best = ev; }
+                    break; // 한 파일 안에서는 뒤쪽이 가장 늦다
+                }
+            }
+            return best;
         }
     }
 }

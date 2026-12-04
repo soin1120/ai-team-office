@@ -275,13 +275,19 @@ namespace AITeam
         }
 
         // 실행 인자 만들기
-        //  full=true  : '모든 권한 위임' — 묻지 않고 모든 도구·폴더·MCP 사용 (읽기 전용 단계는 쓰기 도구만 막음)
+        //  full=true  : 사용자가 선택한 위임 설정을 모든 단계에 동일하게 전달한다.
         //  full=false : 제한 모드 — 작업 폴더 + 지시문에 나온 폴더(extraDirs) + MCP만 허용
         public static Tuple<string, bool> BuildArgs(string id, string prompt, string cwd, bool readOnly, bool full, string model, string effort,
-                                                    IEnumerable<string> images, IEnumerable<string> extraDirs, IEnumerable<string> mcpNames)
+                                                    IEnumerable<string> images, IEnumerable<string> extraDirs, IEnumerable<string> mcpNames,
+                                                    string resume = null, string newSession = null)
         {
             if (!Safe(model)) model = null;
             if (!Safe(effort)) effort = null;
+            // resume: 이어 쓸 세션 id (같은 AI가 이미 읽은 맥락을 그대로 이어 받음)
+            // newSession: 클로드에서 새 세션을 저장하며 시작할 때 미리 정한 id (나중에 이어 쓰기 위해)
+            Guid g;
+            if (resume != null && !Guid.TryParse(resume, out g)) resume = null;
+            if (newSession != null && !Guid.TryParse(newSession, out g)) newSession = null;
             var dirs = (extraDirs ?? new string[0]).Where(d => !string.IsNullOrEmpty(d)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var mcps = (mcpNames ?? new string[0]).Where(Safe).ToList();
             switch (id)
@@ -289,18 +295,20 @@ namespace AITeam
                 case "claude":
                     {
                         // 스킬 목록을 빼서 매 실행마다 읽는 토큰을 줄인다 (팀원으로 일할 땐 필요 없음)
-                        var a = "-p --output-format stream-json --verbose --no-session-persistence --disable-slash-commands";
+                        var a = "-p --output-format stream-json --verbose --disable-slash-commands";
+                        if (resume != null) a += " --resume " + resume;
+                        else if (newSession != null) a += " --session-id " + newSession;
+                        else a += " --no-session-persistence"; // 이어 쓸 일이 없는 호출은 기록을 남기지 않는다
                         if (model != null) a += " --model " + model;
                         if (effort != null) a += " --effort " + effort;
                         if (full)
                         {
                             a += " --dangerously-skip-permissions";
-                            if (readOnly) a += " --disallowedTools Write,Edit,MultiEdit,NotebookEdit";
                         }
                         else
                         {
                             var allow = new List<string> { "Read", "Glob", "Grep", "WebSearch", "WebFetch" };
-                            allow.AddRange(mcps.Select(m => "mcp__" + m));
+                            allow.AddRange(mcps.Select(m => "mcp__" + m.Replace('.', '_') + "__*"));
                             if (readOnly) a += " --permission-mode dontAsk";
                             else { a += " --permission-mode acceptEdits"; allow.AddRange(new[] { "Bash", "PowerShell" }); }
                             a += " --allowedTools " + string.Join(",", allow.ToArray());
@@ -310,6 +318,17 @@ namespace AITeam
                     }
                 case "codex":
                     {
+                        if (resume != null)
+                        {
+                            // codex exec resume 은 -C·-s·--add-dir 를 받지 않는다: 작업 폴더는 프로세스 위치로, 샌드박스는 설정값으로
+                            var ra = "exec resume --json --skip-git-repo-check";
+                            if (full) ra += " --dangerously-bypass-approvals-and-sandbox";
+                            else ra += " -c sandbox_mode=" + (readOnly ? "read-only" : "workspace-write");
+                            if (model != null) ra += " -m " + model;
+                            if (effort != null) ra += " -c model_reasoning_effort=" + effort;
+                            ra += " " + resume + " -";
+                            return Tuple.Create(ra, true);
+                        }
                         var a = "exec --json --skip-git-repo-check -C " + Quote(cwd);
                         if (full) a += " --dangerously-bypass-approvals-and-sandbox";
                         else
@@ -327,6 +346,7 @@ namespace AITeam
                 case "gemini":
                     {
                         var a = "-p " + Quote(prompt) + " --output-format stream-json --print-timeout 40m";
+                        if (resume != null) a += " --conversation " + resume;
                         if (model != null) a += " --model " + model;
                         if (effort != null) a += " --effort " + effort;
                         if (full) a += " --dangerously-skip-permissions";

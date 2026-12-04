@@ -136,6 +136,30 @@ namespace AITeam
             var d = new Dictionary<string, object>(); d["ts"] = ts; d["role"] = role; d["agent"] = agent; d["text"] = text ?? ""; d["kind"] = kind; d["runId"] = runId; return d;
         }
 
+        // ───── 팀원 클로드가 업무용으로 남긴 세션 (이어 쓰기용) — 사용자의 클로드 대화 목록에는 보이지 않게 ─────
+        static readonly string TeamSessionsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AITeam", "team-sessions.txt");
+        static HashSet<string> teamSessions;
+        static HashSet<string> TeamSessions()
+        {
+            lock (TeamSessionsPath)
+            {
+                if (teamSessions == null)
+                {
+                    teamSessions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try { if (File.Exists(TeamSessionsPath)) foreach (var l in File.ReadAllLines(TeamSessionsPath)) if (l.Trim().Length > 0) teamSessions.Add(l.Trim()); } catch { }
+                }
+                return teamSessions;
+            }
+        }
+        public static void MarkTeam(string id)
+        {
+            lock (TeamSessionsPath)
+            {
+                if (!TeamSessions().Add(id)) return;
+                try { Directory.CreateDirectory(Path.GetDirectoryName(TeamSessionsPath)); File.AppendAllText(TeamSessionsPath, id + "\r\n"); } catch { }
+            }
+        }
+
         // ───── Claude Code 대화 (~/.claude/projects/*/*.jsonl) ─────
         static readonly Dictionary<string, string> cwdCache = new Dictionary<string, string>();
 
@@ -148,8 +172,11 @@ namespace AITeam
             {
                 string[] files;
                 try { files = Directory.GetFiles(pd, "*.jsonl"); } catch { continue; }
+                var team = TeamSessions();
                 foreach (var f in files)
                 {
+                    bool mine; lock (TeamSessionsPath) mine = team.Contains(Path.GetFileNameWithoutExtension(f));
+                    if (mine) continue; // 팀원이 업무용으로 남긴 세션
                     string cwd;
                     lock (cwdCache) cwdCache.TryGetValue(f, out cwd);
                     if (cwd == null) { cwd = Norm(ReadCwd(f) ?? ""); lock (cwdCache) cwdCache[f] = cwd; }

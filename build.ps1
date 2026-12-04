@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 $bundler = Join-Path $root 'node_modules\.bin\esbuild.cmd'
 if (-not (Test-Path $bundler)) { throw '프로젝트 폴더에서 npm ci를 먼저 실행하세요.' }
 $officeBundle = Join-Path $dist 'office.bundle.js'
-& $bundler (Join-Path $root 'src\office.js') --bundle --minify --log-level=error "--outfile=$officeBundle"
+& $bundler (Join-Path $root 'src\office.js') --bundle --minify --charset=utf8 --log-level=error "--outfile=$officeBundle"
 if ($LASTEXITCODE -ne 0) { throw '3D 사무실 빌드 실패' }
 
 # 1) 아이콘 만들기 (256px PNG를 담은 .ico)
@@ -83,5 +83,11 @@ if (-not $OutputPath) {
   New-Item -ItemType Directory -Force $rulesDir | Out-Null
   $teamRules = Join-Path $rulesDir '팀규칙.md'
   if (-not (Test-Path $teamRules)) { Copy-Item (Join-Path $root 'rules\팀규칙.md') $teamRules }
+  # 가져온 오픈소스(MIT)의 저작권·라이선스 문구를 프로그램과 함께 둔다 (MIT 조건)
+  $oss = Join-Path $app '오픈소스 라이선스'
+  New-Item -ItemType Directory -Force $oss | Out-Null
+  Copy-Item (Join-Path $root 'vendor\NOTICE.md') (Join-Path $oss 'NOTICE.md') -Force
+  Copy-Item (Join-Path $root 'vendor\pixtuoid\LICENSE') (Join-Path $oss 'pixtuoid-LICENSE.txt') -Force
+  Copy-Item (Join-Path $root 'vendor\ai-office\LICENSE') (Join-Path $oss 'AI-office-LICENSE.txt') -Force
 }
 Write-Host "빌드 완료: $out  (v$version $commit$dirty)"

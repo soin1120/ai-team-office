@@ -500,6 +500,27 @@
   .msg.agent .bub { background: transparent; border: 0; border-left: 3px solid var(--c, var(--line)); padding: 2px 10px; }
   .msg.agent.concern .bub { background: color-mix(in srgb, var(--warn) 9%, transparent); border-left-color: var(--warn); }
 
+  /* 가독성: 글자·줄 간격을 키우고, 팀원 말은 팀원 색으로 옅게 구분 */
+  .chat { gap: 12px; padding: 16px 18px 22px; }
+  .msg .who { font-size: 12.5px; margin-bottom: 3px; }
+  .msg .bub { font-size: 14px; line-height: 1.72; }
+  .msg.agent { border-radius: 10px; padding: 4px 8px; }
+  .msg.agent .bub { background: color-mix(in srgb, var(--c, var(--line)) 6%, transparent); border-radius: 4px 10px 10px 4px; padding: 6px 12px; }
+  .evline { font-size: 13px; padding: 6px 12px; line-height: 1.6; }
+  .evline .ag { font-size: 12px; }
+  .sysnote { font-size: 12px; padding: 4px 14px; }
+  .divider.stage { font-size: 12.5px; }
+  /* 아직 안 본 새 메시지: 어디가 새로 왔는지 한눈에 */
+  .fresh { position: relative; box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent) !important; border-radius: 10px; }
+  .fresh::after { content: 'NEW'; position: absolute; top: 4px; right: 8px; font-size: 9.5px; font-weight: 900; letter-spacing: .04em; color: var(--accent-ink); background: var(--accent); padding: 1px 6px; border-radius: 99px; }
+  .msg.user.fresh::after { right: auto; left: 8px; }
+  .divider.newmark { color: var(--accent); font-weight: 800; font-size: 12px; }
+  .divider.newmark::before, .divider.newmark::after { background: var(--accent); height: 2px; }
+  .newpill.show { animation: pillpulse 1.6s ease-in-out infinite; }
+  @keyframes pillpulse { 50% { transform: translateX(-50%) scale(1.06); } }
+  .lstrip.ping { animation: pillpulse2 1.4s ease-in-out infinite; }
+  @keyframes pillpulse2 { 50% { filter: brightness(1.25); } }
+
   /* 업데이트 버튼: 새 버전이 있으면 빨간불 */
   .upd { position: relative; }
   .upd .reddot { display: none; position: absolute; top: 3px; right: 3px; width: 9px; height: 9px; background: var(--err); box-shadow: 0 0 0 2px var(--panel); }
@@ -536,6 +557,7 @@
 </header>
 
 <div id="mcpBanner"></div>
+<div id="helpPanel" style="padding:0 16px"></div>
 
 <main>
   <div class="col">
@@ -551,7 +573,7 @@
           <button id="btnXray">◐ 가린 모습 보기</button>
           <button id="btnCustom">🎨 꾸미기</button>
         </div>
-        <div class="scene-hint">캐릭터를 누르면 신분증이 나와요 · 드래그로 회전 · 휠로 확대</div>
+        <div class="scene-hint">캐릭터를 누르면 신분증 · 마우스를 올리면 지금 어디서 무엇을 하는지 · 휠로 확대, 드래그로 이동</div>
       </div>
       <div class="team" id="team"></div>
     </section>
@@ -620,11 +642,14 @@
         <div class="overlay" id="settingsDrawer">
           <div class="ovhead"><b>⚙ 설정</b><span class="muted" style="font-size:12px">맡기는 방식 · 팀 · 폴더 · 근태</span><span class="sp"></span><button class="ghost small" id="closeSettings">닫기</button></div>
           <div class="opts">
-            <label>실행 방식 <select id="runMode"><option value="">자동 (팀장이 판단)</option><option value="team">팀 작업</option><option value="quick">팀장이 간단히 수정</option><option value="reply">답변만</option></select></label>
+            <label>실행 방식 <select id="runMode"><option value="">기본 (한 명이 끝까지 + 다른 AI가 검토)</option><option value="team">팀 작업 (업무를 나눠 동시에)</option><option value="quick">팀장이 간단히 수정</option><option value="reply">답변만</option></select></label>
+            <label title="작업 종류를 고르면 그 종류의 지침과 모듈(MCP·도구)이 팀원 모두에게 전달돼요.">작업 종류 <select id="preset"><option value="">없음 (일반)</option></select> <button class="small ghost" id="presetEdit" type="button">프리셋 관리</button></label>
             <label>검토 <select id="reviewMode"><option value="simple">간단히 (1명)</option><option value="thorough">꼼꼼히 (관점별 동시 검토 + 보고서)</option></select></label>
             <label title="이 대화를 이어서 말할 때, 같은 대화 안에서 했던 일만 기억해요. 다른 대화 내용은 섞지 않아요."><input type="checkbox" id="remember" checked> 이어서 말할 때 이 대화 기억하기 <span id="memInfo"></span></label>
-            <label><input type="checkbox" id="approve"> 계획 보고 승인받고 진행</label>
+            <label title="'팀 작업' 방식에서 업무 분담안을 먼저 보여 드리고 승인받아요."><input type="checkbox" id="approve"> 계획 보고 승인받고 진행 (팀 작업)</label>
             <label title="일이 끝나면 만든 웹페이지는 크롬으로, 문서(한/글·PPT·엑셀·PDF)는 기본 프로그램으로 바로 띄워요."><input type="checkbox" id="openResults" checked> 끝나면 결과 바로 띄우기</label>
+            <label title="켜면 팀원이 일하는 중간중간 사람처럼 말해서 3D 사무실 말풍선이 풍성해져요. 그만큼 출력 토큰을 더 써요. (우려 사항은 꺼도 표시돼요)"><input type="checkbox" id="chatter"> 팀원 수다 (진행 중 말하기 · 토큰 더 씀)</label>
+            <label title="기본(꺼짐): 오류가 나면 같은 팀원이 오류 내용을 보고 한 번 더 해 보고, 그래도 안 되면 여쭤봐요. 켜면 실패한 팀원이 대안을 쓰고 다른 AI 둘이 검토·결과 확인까지 해요(느리고 토큰을 많이 써요)."><input type="checkbox" id="crossCheck"> 실패하면 다른 AI가 대안 교차 검토 (느림·토큰 많이 씀)</label>
             <label title="기본(꺼짐)은 품질 우선: 가장 잘할 팀원이 맡고 팀장도 직접 일해요. 켜면 클로드는 계획·지시서·검토만 하고 실행은 팀원이 해요(클로드 토큰 절약)."><input type="checkbox" id="thinkOnly"> 팀장은 생각만 (토큰 절약)</label>
             <label title="팀장이 업무마다 낮음/보통/높음을 정하고, 실패하면 한 단계 올려 다시 해요."><input type="checkbox" id="autoEffort" checked> 강도 자동 조절</label>
           </div>
@@ -719,7 +744,22 @@
   <div class="what" id="elevWhat"></div>
   <div class="memo" id="elevDetail" style="display:none"></div>
   <div class="muted" style="font-size:12px;margin-top:10px" id="elevNote">[관리자 권한으로 이어서 하기]를 누르면 Windows 확인 창(UAC)이 떠요. '예'를 누르면 프로그램이 관리자 권한으로 다시 열리고, 하던 일을 그대로 이어서 해요.</div>
-  <div class="btns"><span class="err" id="elevErr" style="margin-right:auto"></span><button id="elevNo">이 일은 건너뛰기</button><button class="primary" id="elevOk">🛡 관리자 권한으로 이어서 하기</button></div>
+  <div class="btns"><span class="err" id="elevErr" style="margin-right:auto"></span><button id="elevNo">다른 방법 찾기</button><button class="primary" id="elevOk">🛡 관리자 권한으로 이어서 하기</button></div>
+</div></div>
+
+<div class="modal" id="presetModal"><div class="sheet" style="width:min(780px,96vw)">
+  <div class="row"><h3 style="margin:0">🧩 작업 종류 프리셋</h3><span class="sp"></span><button id="closePreset">닫기</button></div>
+  <div class="muted" style="font-size:12.5px;margin:6px 0 10px">작업 종류는 직접 정해요. [🤖 AI 추천]을 누르면 그 종류에 가장 맞는 지침과 모듈(MCP·도구·확인 방법)을 AI가 제안해서 채워 줘요. 고친 뒤 [저장]하세요.</div>
+  <div style="display:grid;grid-template-columns:190px 1fr;gap:12px">
+    <div id="presetList" style="display:flex;flex-direction:column;gap:4px;max-height:430px;overflow:auto"></div>
+    <div style="display:flex;flex-direction:column;gap:7px">
+      <div class="row"><input type="text" id="pIcon" style="width:54px;text-align:center" maxlength="4" placeholder="🎮"><input type="text" id="pName" placeholder="이름 (예: 게임 제작)" style="flex:1"></div>
+      <textarea id="pDesc" rows="2" placeholder="AI 추천용 설명 (선택) — 예: Unity로 2D 플랫포머를 만들고 빌드까지"></textarea>
+      <span class="muted" style="font-size:12px">지침 — 이 종류의 일을 할 때 팀원 모두가 따를 것</span><textarea id="pGuide" rows="7"></textarea>
+      <span class="muted" style="font-size:12px">모듈 — 한 줄에 하나 (MCP·도구·확인 방법)</span><textarea id="pModules" rows="4"></textarea>
+      <div class="row"><button id="pSuggest">🤖 AI 추천</button><span class="err" id="pErr"></span><span class="sp"></span><button id="pDelete">삭제</button><button id="pNew">＋ 새 프리셋</button><button class="primary" id="pSave">저장</button></div>
+    </div>
+  </div>
 </div></div>
 
 <div class="modal" id="cardModal"><div class="idcard" id="idcard"></div></div>
@@ -728,7 +768,7 @@
   <div class="row"><h3 style="margin:0">🎨 캐릭터·사무실 꾸미기</h3><span class="sp"></span><button id="closeCustom">닫기</button></div>
   <div class="agentTabs" id="custTabs"></div>
   <div class="cust" id="custForm"></div>
-  <h4>외부 캐릭터 모델</h4>
+  <h4 id="modelHead">외부 캐릭터 모델</h4>
   <div class="dropmodel" id="modelDrop">GLB · GLTF · FBX · VRM 파일을 여기로 끌어 놓거나 <button class="small" id="modelPick">파일 고르기</button><input type="file" id="modelFile" accept=".glb,.gltf,.fbx,.vrm" hidden>
     <div style="margin-top:6px;font-size:11.5px">Unity 프리팹(.prefab)은 바로 못 읽어요. Unity에서 FBX Exporter로 FBX나 GLB로 내보내서 넣어 주세요. 텍스처는 파일 안에 포함된 것만 보여요. 넣은 모델은 프로그램을 다시 켜도 그대로 있어요.</div></div>
   <div class="cust" id="modelForm" style="margin-top:10px"></div>
@@ -764,7 +804,9 @@ async function post(url, body) {
   try { return await r.json(); } catch { return {}; }
 }
 const workdir = () => $('workdir').value.trim();
-const busyPhase = ph => ['planning', 'working', 'review', 'approval', 'summary', 'elevation'].includes(ph);
+const busyPhase = ph => ['planning', 'working', 'review', 'approval', 'summary', 'elevation', 'needs_input'].includes(ph);
+PHASE_SAY.needs_input = '필요한 답변을 기다리고 있어요. 남은 업무는 보존돼 있어요';
+ST.recovering = '원인 확인·복구 중';
 let toastTimer;
 function toast(text, ms) { document.querySelectorAll('.toast').forEach(t => t.remove()); const t = el('div', 'toast', text); document.body.append(t); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.remove(), ms || 3200); }
 function emptyEl(big, title, sub) { const e = el('div', 'empty'); e.append(el('div', 'big', big), el('b', null, title)); if (sub) e.append(el('div', null, sub)); return e; }
@@ -862,12 +904,13 @@ function renderModels() {
 let mcpShare = '';
 function renderSetup() {
   const share = el('div', 'agent-row'); const sh = el('div', 'h'); sh.append(el('span', null, '🔌 MCP'));
-  if (mcp) { const s = el('span', 'state', mcp.ready ? '✅ 다 연결돼 있어요' : '⚠ 아직 덜 연결됐어요'); s.style.color = mcp.ready ? 'var(--ok-ink)' : 'var(--warn-ink)'; sh.append(s); }
+  if (mcp) { const s = el('span', 'state', '업무에 맞춰 추천·연결'); sh.append(s); }
   share.append(sh);
   if (mcp?.report) share.append(el('div', 'muted', mcp.report));
   if (mcp && !mcp.ready && (mcp.missing || []).length) share.append(el('div', 'warnbox', '빠진 것: ' + mcp.missing.join(', ')));
   share.append(el('div', 'muted', '클로드의 로컬 MCP를 코덱스·제미나이에도 등록해요 · ' + (mcpShare || '확인하는 중이에요…')));
-  if (mcp && !mcp.ready) { const b = el('button', 'small', mcpInstalling ? '설치하는 중…' : 'MCP 설치·연결'); b.disabled = mcpInstalling; b.onclick = installMcp; b.style.marginTop = '6px'; share.append(b); }
+  if (mcp && !mcp.officeReady) { const b = el('button', 'small', mcpInstalling ? '설치하는 중…' : '한/글·PowerPoint 연결'); b.disabled = mcpInstalling; b.onclick = installMcp; b.style.marginTop = '6px'; share.append(b); }
+  if (mcp?.pythonMessage) share.append(el('div', 'muted', mcp.pythonMessage));
   // 왜 필요한지 + 버튼 하나로 설치→로그인 (설명이 적힌 PowerShell 창이 차례로 진행)
   const WHY = {
     claude: ['팀장이에요. 요청을 해석하고, 일을 나누고, 결과를 검토해요.', 'Claude Pro 이상 구독 계정이 필요해요.'],
@@ -929,6 +972,11 @@ $('closeRules').onclick = () => $('rulesModal').classList.remove('show');
 async function loadMcp() { const r = await getJSON('/api/mcp'); if (r && typeof r === 'object') mcp = r; renderMcp(); }
 function renderMcp() {
   const box = $('mcpBanner');
+  if (mcp?.pythonState && mcp.pythonState !== 'ready') {
+    const b = el('div', 'banner'); b.append(el('div', 'bt', mcp.pythonMessage));
+    if (mcp.pythonState === 'needs_input') { const retry = el('button', 'small', '설정 확인 후 다시 설치'); retry.onclick = async () => { await post('/api/python', {}); await loadMcp(); }; b.append(retry); }
+    box.replaceChildren(b); return;
+  }
   if (!mcp || (mcp.ready && !mcpInstalling) || (mcpHidden && !mcpInstalling)) { box.replaceChildren(); return; }
   const b = el('div', 'banner');
   const t = el('div', 'bt');
@@ -971,7 +1019,7 @@ async function loadProjects() {
   // 내가 저장한 프로젝트 + 클로드 앱에서 쓰던 작업 폴더(프로젝트)
   const opt = (p, i) => new Option(`${p.name}${p.guide ? ' 📘' : ''}${p.exists ? '' : ' (폴더 없음)'}${p.source === 'claude' && p.sessions ? ` · 대화 ${p.sessions}개` : ''}`, String(i));
   const mineG = document.createElement('optgroup'); mineG.label = '📁 내가 저장한 프로젝트';
-  const clG = document.createElement('optgroup'); clG.label = '🤖 클로드 앱의 프로젝트·작업 폴더';
+  const clG = document.createElement('optgroup'); clG.label = '🤖 클로드 작업 폴더 · 프로젝트(베타) 연결은 미완료';
   projects.forEach((p, i) => (p.source === 'claude' ? clG : mineG).append(opt(p, i)));
   $('project').replaceChildren(new Option(projects.length ? '— 프로젝트 고르기 —' : '— 저장한 프로젝트가 없어요 —', ''), ...(mineG.children.length ? [mineG] : []), ...(clG.children.length ? [clG] : []));
   const cur = projects.findIndex(p => p.dir === workdir()); $('project').value = cur >= 0 ? String(cur) : '';
@@ -1054,7 +1102,7 @@ $('prompt').addEventListener('input', autoGrow);
 $('prompt').addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { clearTimeout(clipFallback); clipFallback = setTimeout(() => post('/api/clipboard-files', {}).then(n => n.files?.length && addAttachments(n.files)).catch(() => {}), 150); }
   // Enter = 보내기, Shift+Enter = 줄바꿈 (한글 조합 중인 Enter는 건너뜀)
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (!busyPhase(state?.phase)) $('run').click(); else $('runErr').textContent = '지금 하는 일이 끝나면 보낼 수 있어요. 멈추려면 ■ 멈추기를 눌러 주세요.'; }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('run').click(); }
 });
 
 // ── 이어서 지시 (특정 업무부터) ──
@@ -1070,9 +1118,16 @@ $('run').onclick = async () => {
   $('runErr').textContent = '';
   const text = $('prompt').value.trim();
   if (!text) { $('runErr').textContent = '무엇을 할지 먼저 적어 주세요.'; $('prompt').focus(); return; }
-  if (busyPhase(state?.phase)) { $('runErr').textContent = '지금 하는 일이 끝나면 보낼 수 있어요.'; return; }
+  if (busyPhase(state?.phase)) {
+    // 진행 중에 보내면: 지금 하는 일에 바로 반영 (하던 AI가 잠깐 멈췄다가 같은 작업을 이어서)
+    if (!isLiveSess(sel)) { $('runErr').textContent = '다른 대화에서 일하는 중이에요. 그 대화로 가서 말하거나, 끝난 뒤 보내 주세요.'; return; }
+    sending = true; $('run').disabled = true;
+    try { const r = await post('/api/note', { text }); if (r.error) throw new Error(r.error); $('prompt').value = ''; autoGrow(); toast('진행 중인 일에 반영할게요'); await tick(); scrollChatBottom(); }
+    catch (err) { $('runErr').textContent = err.message; }
+    finally { sending = false; $('run').disabled = false; updateComposer(); }
+    return;
+  }
   if (!chosen().length) { $('runErr').textContent = ORDER.some(isAway) ? '일할 수 있는 팀원이 없어요. 쉬는 팀원을 복귀시켜 주세요.' : '참여할 AI를 한 명 이상 골라 주세요. (⚙ 설정)'; return; }
-  if (mcp && mcp.ready === false && !confirm('MCP가 아직 연결되지 않았어요.\n한/글·파워포인트 같은 프로그램을 다루는 일은 잘 안 될 수 있어요.' + ((mcp.missing || []).length ? '\n(빠진 것: ' + mcp.missing.join(', ') + ')' : '') + '\n\nMCP 없이 진행할까요?')) return;
   const s = sel, previous = s && s.kind !== 'claude' ? contRunOf(s) : null;
   sending = true; $('run').disabled = true;
   pendingText = { text, view: s }; $('prompt').value = ''; autoGrow();
@@ -1085,7 +1140,7 @@ $('run').onclick = async () => {
       if (!r.id) throw new Error(r.error || '첨부 파일을 올리지 못했어요.'); ids.push(r.id);
     }
     const body = { prompt: text, workdir: workdir(), attachments: ids, mode: $('runMode').value,
-      approve: $('approve').checked, review: $('reviewMode').value, openResults: $('openResults').checked,
+      approve: $('approve').checked, review: $('reviewMode').value, openResults: $('openResults').checked, chatter: $('chatter').checked, crossCheck: $('crossCheck').checked, preset: $('preset').value,
       thinkOnly: $('thinkOnly').checked, autoEffort: $('autoEffort').checked,
       agents: chosen(), leader: $('leader').value, auto: $('auto').checked, settings: modelCfg() };
     if (previous) { body.previous = previous; body.remember = $('remember').checked; } else body.remember = false;
@@ -1093,7 +1148,7 @@ $('run').onclick = async () => {
     if (r.error) throw new Error(r.error);
     attachments = []; renderAttachments(); continuation = null;
     pendingNew = { prevRun: state?.runId || null, at: Date.now() };
-    toast(previous ? '이어서 맡겼어요. 이 대화에서 한 일만 기억할게요' : '새 대화로 맡겼어요. 팀장이 곧 계획을 세울 거예요');
+    toast(previous ? '이어서 맡겼어요. 이 대화에서 한 일만 기억할게요' : '새 대화로 맡겼어요. 곧 시작할게요');
   } catch (err) {
     $('runErr').textContent = err.message;
     if (!$('prompt').value) { $('prompt').value = text; autoGrow(); }
@@ -1102,7 +1157,7 @@ $('run').onclick = async () => {
   finally { sending = false; $('run').disabled = false; updateComposer(); }
 };
 $('stop').onclick = () => { if (confirm('지금 하던 일을 멈출까요?')) post('/api/stop').catch(e => toast(e.message)); };
-['remember', 'approve', 'openResults', 'reviewMode', 'runMode', 'thinkOnly', 'autoEffort', 'auto'].forEach(id => {
+['remember', 'approve', 'openResults', 'chatter', 'crossCheck', 'preset', 'reviewMode', 'runMode', 'thinkOnly', 'autoEffort', 'auto'].forEach(id => {
   const n = $(id), saved = localStorage.getItem('opt:' + id);
   if (saved != null) { if (n.type === 'checkbox') n.checked = saved === '1'; else n.value = saved; }
   n.onchange = () => localStorage.setItem('opt:' + id, n.type === 'checkbox' ? (n.checked ? '1' : '0') : n.value);
@@ -1110,8 +1165,9 @@ $('stop').onclick = () => { if (confirm('지금 하던 일을 멈출까요?')) p
 });
 // 작성창 옆에 지금 설정을 짧게 보여 준다
 function renderOptSummary() {
-  const mode = ({ '': '자동', team: '팀 작업', quick: '간단 수정', reply: '답변만' })[$('runMode').value] || '자동';
-  const parts = [mode, $('reviewMode').value === 'thorough' ? '꼼꼼 검토' : '간단 검토', NAME[$('leader').value] ? '팀장 ' + NAME[$('leader').value] : '', $('approve').checked ? '계획 승인' : '', $('auto').checked ? '🔓' : '🔒 제한'];
+  const mode = ({ '': '기본', team: '팀 작업', quick: '간단 수정', reply: '답변만' })[$('runMode').value] || '기본';
+  const pr = (presets || []).find(p => p.id === $('preset').value);
+  const parts = [mode, pr ? (pr.icon || '📌') + ' ' + pr.name : '', $('reviewMode').value === 'thorough' ? '꼼꼼 검토' : '간단 검토', NAME[$('leader').value] ? '팀장 ' + NAME[$('leader').value] : '', $('approve').checked ? '계획 승인' : '', $('auto').checked ? '🔓' : '🔒 제한'];
   $('optSummary').textContent = parts.filter(Boolean).join(' · ');
   $('optSummary').title = '눌러서 설정 바꾸기';
 }
@@ -1164,7 +1220,8 @@ function usageEl(id) {
     const fill = el('i'); fill.style.width = (u.unknown ? 0 : Math.max(2, u.left)) + '%'; bar.append(fill);
     r.title = u.label + ' — ' + u.text + (u.reset ? ' (' + u.reset + ')' : '') + (mixed ? (u.active ? ' · 지금 쓰는 모델이 이 한도를 써요' : ' · 지금은 이 한도를 쓰지 않아요') : ''); r.append(top, bar); box.append(r);
   });
-  if (!rows.length) box.append(el('div', null, id === 'gemini' ? '남은 양을 아직 못 받았어요' : '한 번 일하고 나면 남은 양이 보여요'));
+  if (!rows.length) box.append(el('div', null, '사용량 조회를 다시 확인 중이에요. 업무 시작 시 대체 방법을 조사하고 필요한 설정을 여쭤봐요.'));
+  if (usage?.[id]?.seen) box.append(el('div', 'tok', '마지막 확인: ' + new Date(usage[id].seen).toLocaleString()));
   const t = (usage?.tokens || {})[id];
   if (t && (t.in || t.out)) box.append(el('div', 'tok', `이번 작업 토큰 · 입력 ${fmtNum(t.in)} · 출력 ${fmtNum(t.out)}`));
   return box;
@@ -1324,11 +1381,6 @@ function renderTeam() {
     if (a.ready) {
       d.append(usageEl(id));
       const f = el('div', 'mfoot'), fat = el('div', 'fatigue');
-      if (typeof s.fatigue === 'number') {
-        const v = Math.max(0, Math.min(100, Math.round(s.fatigue)));
-        const bar = el('div', 'bar' + (v >= 80 ? ' full' : v >= 50 ? ' warn' : '')); const fi = el('i'); fi.style.width = Math.max(2, v) + '%'; bar.append(fi);
-        fat.append(document.createTextNode(v >= 80 ? '😵 피곤해요' : v >= 50 ? '😮‍💨 조금 지침' : '🙂 쌩쌩해요'), bar); fat.title = '피로도 ' + v + '%';
-      }
       f.append(fat, ...leaveButtons(id, true)); d.append(f);
     }
     return d;
@@ -1359,7 +1411,6 @@ function fillCard(newPhoto) {
   rows.forEach(u => { add((mixedU && u.active ? '▶ ' : '') + u.label, u.text + (u.reset ? ' · ' + u.reset : '') + (mixedU ? (u.active ? ' · 지금 쓰는 한도' : ' · 지금은 안 씀') : '')); if (mixedU && !u.active) { dl.lastChild.style.opacity = '.55'; dl.lastChild.previousSibling.style.opacity = '.55'; } });
   if (!rows.length) add('사용량', id === 'gemini' ? '남은 양을 아직 몰라요' : '아직 기록이 없어요');
   const t = (usage?.tokens || {})[id]; if (t && (t.in || t.out)) add('이번 작업', `입력 ${fmtNum(t.in)} · 출력 ${fmtNum(t.out)}`);
-  if (typeof s.fatigue === 'number') add('피로도', Math.round(s.fatigue) + '%' + (s.fatigue >= 80 ? ' (좀 쉬어야 해요)' : ''));
   add('지금 하는 일', s.task ? s.task + ' ' + (s.taskTitle || '') : (s.busy ? '일하는 중' : l ? LEAVE[l.kind].label : '기다리는 중'));
   c.append(dl);
   if (am.note) { const sb = el('div', 'say sub'); sb.append(el('span', 'subbadge', '↻ 대체 모델'), document.createTextNode(' ' + am.note)); c.append(sb); }
@@ -1387,7 +1438,13 @@ $('btnLounge').onclick = () => { const on = window.officeAPI?.lounge?.(); $('btn
 $('btnRestRoom').onclick = () => { try { window.officeAPI?.restRoom?.(); markView(''); } catch {} };
 $('btnXray').onclick = () => { const on = window.officeAPI?.xray?.(); $('btnXray').classList.toggle('on', !!on); };
 $('btnCustom').onclick = () => openCustom(cardAgent || 'claude');
-function checkOfficeFeatures() { $('btnRestRoom').style.display = typeof window.officeAPI?.restRoom === 'function' ? '' : 'none'; syncOfficeTheme(); }
+function checkOfficeFeatures() {
+  const api = window.officeAPI;
+  $('btnRestRoom').style.display = typeof api?.restRoom === 'function' ? '' : 'none';
+  // 픽셀 사무실: 3D 전용 기능(가린 모습 보기)은 숨기고, 수면실 대신 휴게실 보기
+  if (api?.pixel) { $('btnXray').style.display = 'none'; $('btnRestRoom').textContent = '🛋 휴게실 보기'; }
+  syncOfficeTheme();
+}
 
 // ── 꾸미기 ──
 let custAgent = 'claude';
@@ -1404,6 +1461,22 @@ function renderCustom() {
   const api = window.officeAPI; if (!api) { $('custForm').replaceChildren(el('div', 'muted', '여기서는 3D 사무실을 쓸 수 없어요.')); return; }
   $('custTabs').replaceChildren(...ORDER.map(id => { const b = el('button', 'small ' + (id === custAgent ? 'on' : ''), NAME[id]); b.onclick = () => { custAgent = id; renderCustom(); }; return b; }));
   const p = api.getProfile(custAgent), set = patch => { api.setProfile(custAgent, patch); };
+  // 픽셀 사무실: 머리 모양·색만 (3D 모델 넣기는 없음)
+  ['modelHead', 'modelDrop', 'modelForm'].forEach(k => { $(k).style.display = api.pixel ? 'none' : ''; });
+  if (api.pixel) {
+    const PXHAIR = { crop: '짧은 머리', side_part: '옆가르마', messy: '부스스한 머리', mop: '덮은 머리', shaggy: '덥수룩한 머리', curls: '곱슬', long: '긴 머리', ponytail: '묶은 머리', bun: '올림머리' };
+    const f = $('custForm'); f.replaceChildren();
+    const nick = el('input'); nick.type = 'text'; nick.value = p.nick; nick.oninput = () => set({ nick: nick.value });
+    field(f, '이름표', nick);
+    field(f, '머리 모양', pickSel(api.hairStyles().map(h => [h, PXHAIR[h] || h]), p.hair, v => set({ hair: v })));
+    field(f, '머리색', color(p.hairColor, v => set({ hairColor: v })));
+    field(f, '피부색', color(p.skin, v => set({ skin: v })));
+    field(f, '상의 색', color(p.top, v => set({ top: v })));
+    field(f, '하의 색', color(p.bottom, v => set({ bottom: v })));
+    const reset = el('button', 'small', '이 캐릭터 기본값으로'); reset.onclick = () => { api.resetProfile(custAgent); renderCustom(); };
+    field(f, '', reset);
+    renderRoomForm(api); return;
+  }
   const f = $('custForm'); f.replaceChildren();
   const nick = el('input'); nick.type = 'text'; nick.value = p.nick; nick.oninput = () => set({ nick: nick.value });
   field(f, '이름표', nick);
@@ -1435,6 +1508,9 @@ function renderCustom() {
     const clr = el('button', 'small', '기본 캐릭터로 되돌리기'); clr.onclick = async () => { await api.clearModel(custAgent); renderCustom(); };
     field(m, '', clr);
   }
+  renderRoomForm(api);
+}
+function renderRoomForm(api) {
   // 사무실
   const r = api.room(), rs = patch => api.setRoom(patch), rf = $('roomForm'); rf.replaceChildren();
   field(rf, '조명', pickSel([['day', '낮'], ['evening', '해질녘'], ['night', '밤 (스탠드 켜짐)']], r.light, v => rs({ light: v })));
@@ -1554,6 +1630,7 @@ let runs = [], sessions = [], sessionsFromApi = false, sel = null, selData = nul
 const fmtRunId = id => '업무_' + (id || '').replace(/^(\d{8})-(\d{6}).*$/, '$1_$2');
 const firstLine = (s, n) => { s = String(s || '').split('\n')[0]; return s.length > n ? s.slice(0, n) + '…' : s; };
 const SSTAT = { done: ['끝났어요', 'ok'], failed: ['잘 안 됐어요', 'err'], stopped: ['멈췄어요', 'err'], planning: ['계획 중', 'run'], working: ['하는 중', 'run'], review: ['검토 중', 'run'], approval: ['승인 기다림', 'warn'], summary: ['정리 중', 'run'], elevation: ['권한 기다림', 'warn'], permission: ['권한 기다림', 'warn'] };
+SSTAT.needs_input = ['답변 기다림', 'warn'];
 const sameDir = (a, b) => !!a && !!b && a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
 const sameSess = (a, b) => !!a && !!b && a.id === b.id && (a.kind || 'team') === (b.kind || 'team');
 const liveRunning = () => !!state?.runId && busyPhase(state.phase);
@@ -1738,8 +1815,16 @@ function updateComposer() {
   const c = el('div', 'ctx ' + cls); c.append(el('span', 't', text)); if (btn) c.append(btn);
   c.title = text;
   box.replaceChildren(c);
+  if (s && s.kind !== 'claude' && !busy && s.status !== 'done' && (s.lastRun || contRunOf(s))) {
+    const resume = el('button', 'small', '저장한 단계부터 재개');
+    resume.onclick = async () => { resume.disabled = true; try { const r = await post('/api/resume', { dir: workdir(), id: s.lastRun || contRunOf(s) }); if (r.error) throw new Error(r.error); await tick(); } catch (e) { toast(e.message); resume.disabled = false; } };
+    c.append(resume);
+  }
   $('prompt').placeholder = !s ? '무엇을 도와드릴까요?\n예) 이 폴더의 화면 글자를 전부 한국어로 바꿔 줘' : s.kind === 'claude' ? '보내면 새 팀 대화로 시작해요' : '이어서 말해 주세요. 이 대화에서 한 일만 기억해요';
-  $('run').style.display = busy ? 'none' : ''; $('stop').style.display = busy ? '' : 'none';
+  // 진행 중에도 보내기 버튼을 둔다: 보내면 지금 하는 일에 추가 지시로 반영
+  $('run').style.display = ''; $('stop').style.display = busy ? '' : 'none';
+  $('run').title = busy ? '지금 하는 일에 바로 반영해요 (하던 AI가 잠깐 멈췄다가 이어서 해요)' : '';
+  if (busy && isLiveSess(s)) $('prompt').placeholder = '진행 중에도 말할 수 있어요. 보내면 지금 하는 일에 바로 반영해요';
   $('stop').title = isLiveSess(s) ? '지금 하던 일을 멈춰요' : '다른 대화에서 하던 일을 멈춰요';
   $('run').disabled = sending;
   $('memInfo').textContent = s && s.kind !== 'claude' ? `(이 대화 업무 ${s.count || selRuns().length || 1}건)` : '';
@@ -1750,11 +1835,14 @@ let stripSig = '';
 function renderLiveStrip(force) {
   const box = $('liveStrip');
   const show = liveRunning() && !isLiveSess(sel);
-  const wait = show && (state.phase === 'approval' || state.phase === 'elevation' || (state.tasks || []).some(t => t.status === 'permission'));
-  const sig = show ? [state.runId, wait, state.request].join('|') : '';
+  const wait = show && (state.phase === 'approval' || state.phase === 'elevation' || state.phase === 'needs_input' || (state.tasks || []).some(t => t.status === 'permission'));
+  const unseen = show ? unseenEvents().length : 0;
+  const sig = show ? [state.runId, wait, state.request, unseen].join('|') : '';
   if (!force && sig === stripSig) return; stripSig = sig;
   if (!show) { box.replaceChildren(); return; }
-  const d = el('div', 'lstrip' + (wait ? ' warn' : ''));
+  // 다른 대화를 보고 있는데 지금 일하는 대화에 새 말이 오면 띠가 깜빡이고 개수를 보여 준다
+  const d = el('div', 'lstrip' + (wait ? ' warn' : '') + (unseen ? ' ping' : ''));
+  if (unseen) d.append(el('span', 'tag warn', '🔔 새 메시지 ' + unseen));
   d.append(el('span', 'livedot'), el('span', 't', (wait ? '🖐 확인이 필요해요 · ' : '팀이 일하는 중 · ') + '「' + firstLine(state.request, 40) + '」'), el('b', null, '보기 →'));
   d.title = '지금 일하는 대화로 가기'; d.onclick = () => { if (!selectLive()) toast('지금 일하는 대화를 이 폴더에서 못 찾았어요'); };
   box.replaceChildren(d);
@@ -1764,10 +1852,46 @@ function renderLiveStrip(force) {
 const CS = () => $('chatScroll');
 const nearBottom = () => { const b = CS(); return b.scrollHeight - b.scrollTop - b.clientHeight < 90; };
 function scrollChatBottom() { const b = CS(); b.scrollTop = b.scrollHeight; $('newPill').classList.remove('show'); }
-// 바닥 근처면 따라 내려가고, 위에서 읽는 중이면 '새 메시지' 알림만
-function follow(wasNear, hasNew) { if (wasNear) scrollChatBottom(); else if (hasNew) $('newPill').classList.add('show'); }
-CS().addEventListener('scroll', () => { if (nearBottom()) $('newPill').classList.remove('show'); });
-$('newPill').onclick = scrollChatBottom;
+// ── 새 메시지 표시: 사용자가 실제로 본(창을 보고 있고 맨 아래까지 내려 본) 곳까지를 기억하고, 그 뒤에 온 것만 강조 ──
+let seenSeq = -1, seenTimer = null, unseenCount = 0, titleBlink = null, lastNotify = 0;
+const isTalkEvent = e => e && e.agent !== 'system' && !['technical', 'think', 'cmd', 'cmd-ok', 'cmd-fail', 'file', 'web', 'info', 'progress', 'drone'].includes(e.kind);
+function unseenEvents() { return events.filter(e => e.seq > seenSeq && isTalkEvent(e)); }
+function firstFreshNode() { return CS().querySelector('.divider.newmark') || CS().querySelector('.fresh'); }
+function updatePill() {
+  const n = unseenEvents().length, p = $('newPill');
+  p.textContent = n ? `새 메시지 ${n}개 ↓` : '새 메시지 ↓';
+  if (!n) p.classList.remove('show');
+}
+function markSeenSoon() {
+  // 화면을 보고 있고 맨 아래 근처면 잠시 뒤 '본 것'으로 (강조가 바로 사라지지 않게 3초)
+  if (!document.hasFocus() || !nearBottom() || !liveShown()) return;
+  if (seenTimer) return;
+  seenTimer = setTimeout(() => { seenTimer = null; if (document.hasFocus() && nearBottom()) { seenSeq = lastSeq; unseenCount = 0; stopTitleBlink(); renderLive(); updatePill(); } }, 3000);
+}
+function startTitleBlink() {
+  if (titleBlink) return;
+  let on = false;
+  titleBlink = setInterval(() => { on = !on; document.title = on ? `🔔 (${unseenCount || 1}) 새 소식 — AI 팀 사무실` : (busyPhase(state?.phase) ? '● 일하는 중 — AI 팀 사무실' : 'AI 팀 사무실'); }, 1000);
+}
+function stopTitleBlink() { if (titleBlink) { clearInterval(titleBlink); titleBlink = null; } document.title = busyPhase(state?.phase) ? '● 일하는 중 — AI 팀 사무실' : 'AI 팀 사무실'; }
+window.addEventListener('focus', () => { markSeenSoon(); if (!unseenEvents().length) stopTitleBlink(); });
+// 새로 온 일 중 사용자에게 꼭 알려야 하는 것: 질문·승인·권한·오류·위반·완료
+function alertFor(added, prevPhase, s) {
+  const talk = added.filter(isTalkEvent);
+  if (!document.hasFocus() && talk.length) { unseenCount += talk.length; startTitleBlink(); }
+  let msg = null;
+  const ask = added.find(e => ['approval', 'elevation'].includes(e.kind));
+  if (ask) msg = ['🖐 확인이 필요해요', ask.text];
+  else if (prevPhase && busyPhase(prevPhase) && !busyPhase(s.phase)) msg = [s.phase === 'done' ? '✅ 일을 끝냈어요' : '■ 일이 멈췄어요', firstLine(s.request || '', 80)];
+  else { const bad = added.find(e => ['error', 'violation'].includes(e.kind) && e.agent !== 'user'); if (bad) msg = ['⚠ 문제가 생겼어요', bad.text]; }
+  if (!msg) return;
+  if (!document.hasFocus()) { startTitleBlink(); if (Date.now() - lastNotify > 8000 || ask) { lastNotify = Date.now(); post('/api/notify', { title: msg[0], text: msg[1] || '' }).catch(() => {}); } }
+  else if (!nearBottom()) toast(msg[0] + ' — 아래 새 메시지를 확인해 주세요', 5000);
+}
+// 바닥 근처면 따라 내려가고, 위에서 읽는 중이면 '새 메시지 N개' 알림만
+function follow(wasNear, hasNew) { if (wasNear) scrollChatBottom(); else if (hasNew) { updatePill(); $('newPill').classList.add('show'); } }
+CS().addEventListener('scroll', () => { if (nearBottom()) { $('newPill').classList.remove('show'); markSeenSoon(); } });
+$('newPill').onclick = () => { const n = firstFreshNode(); if (n) { n.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(markSeenSoon, 900); } else scrollChatBottom(); };
 function renderChat(reset) {
   renderHist(); renderLive(); renderBoard(true); renderTail();
   if (reset) { scrollChatBottom(); requestAnimationFrame(scrollChatBottom); }
@@ -1803,7 +1927,7 @@ function renderHist() {
   });
   box.replaceChildren(...packNodes(nodes));
 }
-const evToMsg = e => ({ ts: e.ts, role: e.agent === 'system' ? 'system' : 'agent', agent: e.agent, text: e.text, kind: e.kind, detail: e.detail, task: e.task });
+const evToMsg = e => ({ ts: e.ts, role: e.agent === 'user' ? 'user' : e.agent === 'system' ? 'system' : 'agent', agent: e.agent === 'user' ? null : e.agent, text: e.text, kind: e.kind, detail: e.detail, task: e.task });
 // ── 로그 읽기 쉽게: 분류(대화/진행/문제/기술), 같은 사람이 이어서 한 말은 묶기, 단계마다 구분선 ──
 const FLOW_KINDS = new Set(['assign', 'handoff', 'leader', 'approval', 'memory', 'leave', 'elevation', 'plan', 'start', 'done', 'review', 'drone']);
 const ISSUE_KINDS = new Set(['concern', 'error', 'violation', 'debate', 'cmd-fail']);
@@ -1853,12 +1977,18 @@ function renderLive() {
   const nodes = [];
   if ((histMessages() || []).length) nodes.push(el('div', 'divider', '📋 ' + fmtDay(state.startTs) + ' · ' + (busyPhase(state.phase) ? '지금 하는 일' : '이번에 맡긴 일')));
   if (state.request) nodes.push(msgNode({ ts: state.startTs, role: 'user', text: state.request }, sel));
-  let stage = null;
+  let stage = null, markPut = false;
   for (const r of buildRows(events.filter(e => !(e.agent === 'system' && e.kind === 'start')))) {
     const e = r.group ? r.items[0] : r.e;
     const st = STAGE(e.task);
     if (st && st !== stage) { stage = st; nodes.push(el('div', 'divider stage', st + ' · ' + hhmm(e.ts))); }
-    nodes.push(r.group ? tagNode(groupEl(r), { kind: 'tech', agent: r.agent, ts: r.ts }) : msgNode(evToMsg(r.e), sel, 'e' + r.e.seq));
+    const n = r.group ? tagNode(groupEl(r), { kind: 'tech', agent: r.agent, ts: r.ts }) : msgNode(evToMsg(r.e), sel, 'e' + r.e.seq);
+    // 아직 안 본 말이면 강조하고, 그 첫 자리에 '여기부터 새 메시지' 줄
+    if (!r.group && seenSeq >= 0 && r.e.seq > seenSeq && isTalkEvent(r.e)) {
+      if (!markPut) { markPut = true; nodes.push(el('div', 'divider newmark', '여기부터 새 메시지')); }
+      n.classList.add('fresh');
+    }
+    nodes.push(n);
   }
   if (busyPhase(state.phase) && !events.some(e => e.agent !== 'system')) nodes.push(el('div', 'sysnote', '⏳ 팀장이 요청을 읽고 있어요…'));
   box.replaceChildren(...packNodes(nodes));
@@ -2020,11 +2150,27 @@ async function answerElevation(ok) {
   try {
     await post('/api/elevate', { ok });
     if (ok) { $('elevOk').textContent = '확인 창에서 [예]를 눌러 주세요'; toast('관리자 권한 창이 열리면 [예]를 눌러 주세요. 새 창에서 이어서 해요', 6000); }
-    else toast('그 일은 건너뛰고 나머지를 계속할게요');
+    else toast('업무를 보존하고 다른 방법을 확인할게요');
   } catch (e) { $('elevErr').textContent = '요청하지 못했어요: ' + e.message; $('elevOk').disabled = $('elevNo').disabled = false; $('elevOk').textContent = '🛡 관리자 권한으로 이어서 하기'; }
 }
 $('elevOk').onclick = () => answerElevation(true);
 $('elevNo').onclick = () => answerElevation(false);
+
+let helpSignature = '';
+function renderHelp() {
+  const requests = state?.helpRequests || [];
+  const sig = requests.map(q => q.id).join('|');
+  if (sig === helpSignature) return;
+  helpSignature = sig;
+  $('helpPanel').replaceChildren(...requests.map(q => {
+    const box = el('div', 'rule'); box.append(el('b', null, q.question));
+    if (q.detail) { const details = el('details'); details.append(el('summary', null, '확인한 원인·시도한 방법'), el('pre', 'memo', q.detail)); box.append(details); }
+    const answer = el('textarea'); answer.rows = 3; answer.placeholder = '확인한 설정, 필요한 자료 또는 진행할 방법을 적어 주세요'; answer.setAttribute('aria-label', '진행을 위한 답변');
+    const send = el('button', 'primary', '답변하고 이어서 진행');
+    send.onclick = async () => { if (!answer.value.trim()) { answer.focus(); return; } send.disabled = true; try { const r = await post('/api/help', { id: q.id, answer: answer.value }); if (r.error) throw new Error(r.error); send.textContent = '답변을 전달했어요'; } catch (e) { toast(e.message); send.disabled = false; } };
+    box.append(answer, send); return box;
+  }));
+}
 
 // ── 머리글 ──
 function renderHeader() {
@@ -2038,9 +2184,9 @@ function renderHeader() {
     ...(ph === 'stopped' || ph === 'failed' ? [el('span', 'phase bad', ph === 'stopped' ? '멈춤' : '잘 안 됨')] : []));
   if (state.startTs) { const s = Math.round(((state.endTs || state.now || Date.now()) - state.startTs) / 1000); $('elapsed').textContent = (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + `${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` + (state.endTs ? ' ✔' : ''); }
   const busy = busyPhase(ph);
-  $('run').style.display = busy ? 'none' : ''; $('stop').style.display = busy ? '' : 'none';
+  $('run').style.display = ''; $('stop').style.display = busy ? '' : 'none';
   $('previewBtn').style.display = state.hasIndex ? '' : 'none';
-  document.title = busy ? '● 일하는 중 — AI 팀 사무실' : 'AI 팀 사무실';
+  if (!titleBlink) document.title = busy ? '● 일하는 중 — AI 팀 사무실' : 'AI 팀 사무실';
 }
 
 // ── 주기적 갱신 ──
@@ -2049,12 +2195,18 @@ async function tick() {
   let s = await getJSON('/api/state?since=' + lastSeq);
   if (!s) return;
   let runChanged = false;
+  const firstLoad = seenSeq < 0;
   if (s.runId !== runId) { runId = s.runId; events = []; lastSeq = 0; expanded.clear(); runChanged = true; s = await getJSON('/api/state?since=0'); if (!s) return; }
   const wasNear = nearBottom();
+  const prevPhase = state?.phase;
   state = s;
   const added = s.events || [];
   events.push(...added); lastSeq = s.lastSeq;
-  if (s.mcp && typeof s.mcp === 'object' && !mcpInstalling) { const was = mcp?.ready; mcp = { ...(mcp || {}), ...s.mcp }; if (was !== mcp.ready) renderMcp(); }
+  // 프로그램을 처음 열었을 때 이미 있던 기록은 '본 것'으로 (그 뒤에 온 것만 새 메시지)
+  if (firstLoad) seenSeq = lastSeq;
+  else { if (runChanged) seenSeq = 0; if (added.length) alertFor(added, prevPhase, s); }
+  if (s.mcp && typeof s.mcp === 'object' && !mcpInstalling) { const was = JSON.stringify(mcp); mcp = { ...(mcp || {}), ...s.mcp }; if (was !== JSON.stringify(mcp)) renderMcp(); }
+  renderHelp();
   renderHeader(); leaveChanged(); renderTeam(); renderElevation();
   // 서버가 agentState에 leave를 아직 안 주면 /api/leave 값을 붙여서 3D 사무실에 넘긴다
   const st = { ...(s.agentState || {}) };
@@ -2073,7 +2225,7 @@ async function tick() {
     const hasNew = added.some(e => !(e.agent === 'system' && e.kind === 'start'));
     chatSig = liveSig;
     if (runChanged) renderHist();
-    renderLive(); renderTail(); renderBoard(); renderChatHead(); follow(wasNear, hasNew && liveShown());
+    renderLive(); renderTail(); renderBoard(); renderChatHead(); follow(wasNear, hasNew && liveShown()); updatePill(); markSeenSoon();
     if (lastPhase !== s.phase || runChanged) { renderSessions(); updateComposer(); }
   } else { renderBoard(); if (wasNear) scrollChatBottom(); }
   renderLiveStrip();
@@ -2089,6 +2241,51 @@ async function tick() {
 
 renderSKinds(); renderSessions(); renderChat(true); updateComposer();
 loadMcp();
+// ── 작업 종류 프리셋 ──
+var presets = [], presetSel = null; // var: 처음 화면을 그릴 때(이 줄보다 먼저) 옵션 요약이 참조함
+async function loadPresets() { presets = (await getJSON('/api/presets')) || []; renderPresetSelect(); }
+function renderPresetSelect() {
+  const s = $('preset'), keep = s.value || localStorage.getItem('opt:preset') || '';
+  s.replaceChildren(new Option('없음 (일반)', ''), ...presets.map(p => new Option((p.icon || '📌') + ' ' + p.name, p.id)));
+  s.value = presets.some(p => p.id === keep) ? keep : '';
+  renderOptSummary();
+}
+function renderPresetList() {
+  $('presetList').replaceChildren(...presets.map(p => { const b = el('button', 'small' + (p.id === presetSel ? ' primary' : ''), (p.icon || '📌') + ' ' + p.name); b.style.textAlign = 'left'; b.onclick = () => editPreset(p.id); return b; }));
+}
+function editPreset(id) {
+  presetSel = id; const p = presets.find(x => x.id === id) || { icon: '📌', name: '', guide: '', modules: [] };
+  $('pIcon').value = p.icon || ''; $('pName').value = p.name || ''; $('pGuide').value = p.guide || ''; $('pModules').value = (p.modules || []).join('\n'); $('pDesc').value = ''; $('pErr').textContent = '';
+  renderPresetList();
+}
+function formPreset() { return { id: presetSel || '', icon: $('pIcon').value.trim() || '📌', name: $('pName').value.trim(), guide: $('pGuide').value.trim(), modules: $('pModules').value.split('\n').map(x => x.trim()).filter(Boolean) }; }
+async function savePresets(list) { const r = await post('/api/presets', { presets: list }); if (r.error) throw new Error(r.error); await loadPresets(); }
+$('presetEdit').onclick = () => { $('presetModal').classList.add('show'); editPreset($('preset').value || presets[0]?.id || null); };
+$('closePreset').onclick = () => $('presetModal').classList.remove('show');
+$('pNew').onclick = () => { editPreset(null); $('pName').focus(); };
+$('pSave').onclick = async () => {
+  const f = formPreset(); if (!f.name) { $('pErr').textContent = '이름을 적어 주세요.'; return; }
+  const list = presets.slice(); const i = list.findIndex(x => x.id && x.id === f.id); if (i >= 0) list[i] = f; else list.push(f);
+  try { await savePresets(list); const saved = presets.find(x => x.name === f.name); presetSel = saved?.id || null; renderPresetList(); toast('프리셋을 저장했어요'); } catch (e) { $('pErr').textContent = e.message; }
+};
+$('pDelete').onclick = async () => {
+  if (!presetSel || !confirm('이 프리셋을 지울까요?')) return;
+  try { await savePresets(presets.filter(x => x.id !== presetSel)); editPreset(presets[0]?.id || null); } catch (e) { $('pErr').textContent = e.message; }
+};
+$('pSuggest').onclick = async () => {
+  const name = $('pName').value.trim(); if (!name) { $('pErr').textContent = '추천받을 작업 종류 이름을 먼저 적어 주세요.'; return; }
+  const b = $('pSuggest'); b.disabled = true; b.textContent = '🤖 생각하는 중…'; $('pErr').textContent = '';
+  try {
+    const r = await post('/api/preset-suggest', { name, desc: $('pDesc').value.trim() });
+    if (r.error) throw new Error(r.error);
+    if (r.icon && !$('pIcon').value.trim()) $('pIcon').value = r.icon;
+    $('pGuide').value = r.guide || ''; $('pModules').value = (r.modules || []).join('\n');
+    toast('추천을 채웠어요. 고친 뒤 [저장]하세요');
+  } catch (e) { $('pErr').textContent = e.message; }
+  finally { b.disabled = false; b.textContent = '🤖 AI 추천'; }
+};
+$('preset').addEventListener('change', renderOptSummary);
+loadPresets();
 loadAgents(false).then(async () => {
   loadProjects(); checkGuide(); renderFolderName(); loadLeaves(); loadUsage();
   await Promise.all([loadSessions(), tick()]);
