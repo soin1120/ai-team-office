@@ -16,7 +16,7 @@ namespace AITeam
         const long MaxCheckBytes = 2 * 1024 * 1024;
         const int MaxAutoIssues = 30;
 
-        internal static List<Dictionary<string, object>> AutoCheck(string workdir, IEnumerable<string> written, IEnumerable<TaskItem> taskList)
+        internal static List<Dictionary<string, object>> AutoCheck(string workdir, IEnumerable<string> written, IEnumerable<TaskItem> taskList, long started = 0)
         {
             var issues = new List<Dictionary<string, object>>();
             var tasksNow = taskList.ToList();
@@ -68,8 +68,11 @@ namespace AITeam
 
                 int bad = Array.FindIndex(lines, l => l.IndexOf('�') >= 0);
                 if (bad >= 0)
-                    add("MAJOR", task, name, "글자가 깨져 있어요 (UTF-8로 읽을 수 없는 부분)", name + ":" + (bad + 1) + " " + Clip(lines[bad]),
-                        "UTF-8로 다시 저장하고 깨진 문장을 원래 내용으로 복구해 주세요");
+                {
+                    bool existing = started > 0 && fi.CreationTimeUtc < Epoch.AddMilliseconds(started);
+                    add(existing ? "MINOR" : "MAJOR", task, name, "글자가 깨져 있어요 (UTF-8로 읽을 수 없는 부분)", name + ":" + (bad + 1) + " " + Clip(lines[bad]),
+                        existing ? "기존 파일의 인코딩을 참고로 확인해 주세요" : "UTF-8로 다시 저장하고 깨진 문장을 원래 내용으로 복구해 주세요");
+                }
 
                 if (ext == ".json" && Path.GetFileName(full).IndexOf("config", StringComparison.OrdinalIgnoreCase) < 0
                     && text.Trim().Length > 0 && Json.Parse(text.TrimStart('﻿')) == null)
@@ -104,27 +107,36 @@ namespace AITeam
 
         // 이번 작업이 시작된 뒤 작업 폴더에서 바뀐 파일 (무거운 폴더는 건너뛰고, 너무 큰 폴더는 일부만 본다)
         static readonly string[] SkipDirs = { ".git", ".aiteam", "node_modules", ".venv", "venv", "__pycache__", "obj", "bin", "Library", "Temp", "Logs", ".vs", ".idea", "dist", "build" };
-        internal static List<string> ChangedSince(string dir, long sinceMs)
+        static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        internal static List<string> ChangedSince(string dir, long sinceMs, int budgetMs = 1000)
         {
             var found = new List<string>();
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir) || sinceMs <= 0) return found;
-            var since = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(sinceMs - 2000);
-            var stack = new Stack<string>(); stack.Push(dir);
+            var since = Epoch.AddMilliseconds(sinceMs - 2000);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var stack = new Stack<Tuple<string, int>>();
+            stack.Push(Tuple.Create(dir, 0));
             int seen = 0;
-            while (stack.Count > 0 && seen < 20000 && found.Count < 200)
+            while (stack.Count > 0 && clock.ElapsedMilliseconds < budgetMs)
             {
-                var d = stack.Pop();
+                var entry = stack.Pop();
                 try
                 {
-                    foreach (var f in Directory.GetFiles(d))
+                    foreach (var path in Directory.EnumerateFileSystemEntries(entry.Item1))
                     {
-                        seen++;
-                        try { if (File.GetLastWriteTimeUtc(f) >= since) found.Add(f); } catch { }
+                        if (++seen > 20000 || found.Count >= 200 || clock.ElapsedMilliseconds >= budgetMs) return found;
+                        var attr = File.GetAttributes(path);
+                        if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+                        if ((attr & FileAttributes.Directory) == 0)
+                        {
+                            if (File.GetLastWriteTimeUtc(path) >= since) found.Add(path);
+                        }
+                        else if (entry.Item2 < 3 && !SkipDirs.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase))
+                            stack.Push(Tuple.Create(path, entry.Item2 + 1));
                     }
-                    foreach (var sub in Directory.GetDirectories(d))
-                        if (!SkipDirs.Contains(Path.GetFileName(sub), StringComparer.OrdinalIgnoreCase)) stack.Push(sub);
                 }
-                catch { }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
             return found;
         }

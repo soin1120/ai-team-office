@@ -114,19 +114,10 @@ namespace AITeam
             }
         }
 
-        // 코덱스 사용량은 기록 파일만 읽으면 되니, 아직 안 읽었으면 바로 읽어 둔다 (클로드 /usage 조회를 기다리지 않음)
-        static void EnsureCodex(string agent)
-        {
-            if (agent != "codex") return;
-            bool need; lock (sync) need = codexCache == null;
-            if (!need) return;
-            var c = Codex();
-            lock (sync) if (codexCache == null && c.Count > 0) codexCache = c;
-        }
 
         public static bool NeedsAdvice(string agent)
         {
-            EnsureCodex(agent);
+
             lock (sync)
             {
                 var u = agent == "claude" ? claudeCli : agent == "gemini" ? geminiCli : codexCache;
@@ -204,7 +195,7 @@ namespace AITeam
         // 바닥 여부: (바닥났는지, 다시 쓸 수 있는 시각 ms). 제미나이는 Gemini 그룹만 바닥이면 'gemini-group' 로 따로 알린다
         public static Tuple<bool, long> Exhausted(string agent)
         {
-            EnsureCodex(agent);
+
             Dictionary<string, object> u;
             lock (sync) u = agent == "claude" ? claudeCli : agent == "gemini" ? geminiCli : codexCache;
             if (u == null) return Tuple.Create(false, 0L);
@@ -221,7 +212,7 @@ namespace AITeam
         // 그 AI의 사용량을 마지막으로 읽은(기록된) 시각 ms. 없으면 0
         public static long SeenOf(string agent)
         {
-            EnsureCodex(agent);
+
             Dictionary<string, object> u;
             lock (sync) u = agent == "claude" ? claudeCli : agent == "gemini" ? geminiCli : codexCache;
             return u == null ? 0 : Json.Num(u, "seen");
@@ -266,7 +257,7 @@ namespace AITeam
                 res["tokens"] = tk;
                 res["refreshed"] = lastRefresh;
             }
-            EnsureCodex("codex");
+
             lock (sync) res["codex"] = codexCache ?? new Dictionary<string, object>();
             foreach (var id in Agents.Order)
             {

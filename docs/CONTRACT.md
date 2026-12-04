@@ -1,10 +1,7 @@
-# AI 팀 사무실 — 화면 ↔ 서버 ↔ 3D 사무실 약속 (작업 분담용)
+# AI 팀 사무실 — 화면·서버·픽셀 사무실 연동
 
-파일 담당 (서로의 파일은 고치지 않는다)
-- 서버(C#): `src/*.cs` — 메인 세션
-- 3D 사무실: `src/office.js` — 에이전트 A
-- 화면: `src/ui.html` — 에이전트 B
-빌드: `powershell -ExecutionPolicy Bypass -File D:\Projects\ai-team\build.ps1 -OutputPath <임시경로>\check.exe`
+- 서버는 `src/*.cs`, 화면은 `src/ui.html`, 픽셀 사무실은 `src/office.js`에 있다.
+- 프로젝트 루트에서 `powershell -File build.ps1 -OutputPath <임시경로>\check.exe`로 빌드한다.
 (실행 중인 ..\AI팀사무실.exe를 덮어쓰지 않게 -OutputPath로 임시 경로를 줄 것. office.js는 esbuild로 묶여 exe에 들어간다.)
 
 ## 1. GET /api/state?since=N (기존 + 추가)
@@ -46,6 +43,10 @@ tasks[]: 기존 + effort, effortWhy, prevOwner, denials[], attempts
 
 ## 4-0. (변경) 세션 규칙 — 2026-11-25
 - 모든 작업(run)에는 `sessionId`가 있다. GET /api/state 의 `state.sessionId` = 지금 작업의 세션.
+- 기본 실행은 단독(`mode: "solo"` 또는 생략)이다. 결과 파일이 있으면 다른 AI 한 명이 `soloReviewEffort: "low"|"medium"|"high"`(기본 `medium`)로 교차 검토한다. 미완료 응답은 같은 검토자가 한 번 이어서 확인한다.
+- 진행 중 추가 지시는 POST /api/note `{ text }`로 전달하고 기록에는 `agent: "user", kind: "note"` 이벤트가 남는다. 지난 대화 조회에서는 `role: "user"`로 반환한다.
+- POST /api/run의 `preset`은 작업 유형 프리셋과 도구 목록을 고른다. POST /api/preset-suggest는 준비된 클로드 또는 코덱스로 추천한다.
+- 프로그램 자체 폴더로 새 작업을 요청하면 POST /api/run은 `error`와 `pickFolder: true`를 반환한다.
 - 새 지시(이어서가 아님) = **새 대화**: POST /api/run 에 `previous`를 보내지 않는다 → 서버가 새 sessionId를 만들고, 이전 기록을 전혀 기억하지 않는다.
 - 세션을 이어서 지시 = POST /api/run `{ previous: 그 세션의 lastRun, remember: true, ... }` → 서버는 **그 세션 안의 작업들만** 기억한다(다른 세션 내용은 섞지 않음).
 - GET /api/sessions 는 **오래된 것 → 최신 순(최신이 맨 아래)**. team 세션에 `lastRun`(이어서 지시할 때 previous로 보낼 runId)과 `runs[]`가 있다.
@@ -71,15 +72,15 @@ tasks[]: 기존 + effort, effortWhy, prevOwner, denials[], attempts
 - POST /api/mcp-install → 설치·등록 후 `{ ok, report }` (오래 걸릴 수 있음 → 화면은 진행 표시)
 
 ## 6. 관리자 권한
-- phase=="elevation"이면 화면은 모달: "관리자 권한이 필요해요: {what}" + [관리자 권한으로 이어서 하기] [이 일은 건너뛰기]
+- phase=="elevation"이면 기존 작업을 보존하고 관리자 권한으로 이어서 할지 묻는 모달을 표시한다.
 - POST /api/elevate `{ ok: true|false }` → ok면 서버가 UAC 창을 띄워 관리자 권한으로 프로그램을 다시 열고 같은 작업을 이어서 한다(화면은 새로 열린 창으로 넘어감).
 
 ## 7. 규칙 파일
 - GET /api/rules → `{ team: 경로, pc: 경로 }` ; POST /api/open-file `{ path }` (메모장으로 열기)
 
 ## 8. 사무실 API (office.js가 제공, ui.html이 호출) — 2026-12-04부터 픽셀 2D 사무실
-- 픽셀 사무실은 `officeAPI.pixel = true`, `officeAPI.hairStyles()`(머리 모양 이름 목록), `officeAPI.debug()`(점검용 위치·목적지)를 더 준다.
-- 3D 전용 기능(uploadModel·clips·xray)은 이름만 남아 있고 동작하지 않는다(화면은 pixel이면 숨김).
+- 픽셀 사무실은 `officeAPI.pixel = true`와 `officeAPI.hairStyles()`(머리 모양 목록)를 제공한다. 개발 빌드(`-Development`)에서만 `officeAPI.debug()`로 위치와 목적지를 확인할 수 있다.
+- 휴가·반차·조기 퇴근 때 캐릭터는 출입구에 도착하면 사라진다. 움직임을 끈 경우는 즉시 이동한다. 버튼 줄은 사무실 머리말 아래에 배치한다.
 - 그림 데이터: `src/pixelPack.json` (원본 `vendor/pixtuoid/sprites`, 다시 만들기: `node tools/build-pixel-pack.js`)
 - `window.updateOfficeScene(agentState, events, state, extra)` — 기존. agentState[id].leave / fatigue / quotaOut / busy 를 보고 행동을 정한다.
 - `window.officeAPI` 기존 기능 유지(getProfile, setProfile, resetProfile, uploadModel, clips, hasModel, clearModel, room, setRoom, view, firstPerson, lounge, isLounge, xray, portrait, select, defaults, agents)

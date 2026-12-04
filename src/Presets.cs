@@ -84,9 +84,15 @@ namespace AITeam
         static string Clip(string s, int n) { s = s ?? ""; return s.Length > n ? s.Substring(0, n) : s; }
 
         // AI 추천: 사용자가 정한 작업 종류에 가장 맞는 지침·모듈을 제안 (가볍게: 빠른 모델·낮은 강도, 파일 수정 없음)
-        public static object Suggest(AgentInfo claude, string name, string desc, string mcpNames)
+        internal static AgentInfo SuggestAgent(IEnumerable<AgentInfo> available)
         {
-            if (claude == null || !claude.Ready) return new Dictionary<string, object> { { "error", "추천을 받으려면 클로드가 준비돼 있어야 해요." } };
+            return available.FirstOrDefault(a => a.Id == "claude" && a.Ready) ?? available.FirstOrDefault(a => a.Id == "codex" && a.Ready);
+        }
+
+        public static object Suggest(IEnumerable<AgentInfo> available, string name, string desc, string mcpNames)
+        {
+            var agent = SuggestAgent(available);
+            if (agent == null) return new Dictionary<string, object> { { "error", "추천을 받으려면 클로드나 코덱스의 로그인을 확인해 주세요." } };
             var p = new StringBuilder();
             p.AppendLine("AI 팀 사무실의 '작업 종류 프리셋'을 만들려고 해. 사용자가 정한 작업 종류에 가장 알맞은 일하는 방식과 모듈을 제안해. 파일은 만들거나 고치지 마.");
             p.AppendLine("[작업 종류] " + name);
@@ -96,7 +102,10 @@ namespace AITeam
             p.AppendLine("modules: 이 일에 가장 맞는 MCP·도구·확인 방법 2~6개. 널리 쓰이는 공식·오픈소스만, 확실하지 않은 이름은 지어내지 마. 각 항목은 '이름 — 쓰는 이유' 한 줄.");
             p.AppendLine("다른 말 없이 JSON 하나만: {\"icon\":\"이모지 하나\",\"guide\":\"- ...\\n- ...\",\"modules\":[\"이름 — 이유\"]}");
             var args = "-p --output-format json --no-session-persistence --disable-slash-commands --model sonnet --effort low --permission-mode dontAsk --allowedTools WebSearch,WebFetch";
-            var psi = Agents.MakePsi(claude.Path, args, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            bool codex = agent.Id == "codex";
+            var cwd = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (codex) args = Agents.BuildArgs("codex", p.ToString(), cwd, true, false, null, "low", null, null, null).Item1;
+            var psi = Agents.MakePsi(agent.Path, args, cwd);
             try
             {
                 using (var proc = System.Diagnostics.Process.Start(psi))
@@ -104,7 +113,16 @@ namespace AITeam
                     var w = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false)); w.Write(p.ToString()); w.Flush(); w.Close();
                     var outTask = proc.StandardOutput.ReadToEndAsync(); proc.StandardError.ReadToEndAsync();
                     if (!proc.WaitForExit(180000)) { Agents.Kill(proc); return new Dictionary<string, object> { { "error", "추천이 너무 오래 걸려서 멈췄어요. 다시 눌러 주세요." } }; }
-                    var j = Json.Extract(Json.Str(Json.Extract(outTask.Result), "result") ?? "");
+                    string answer;
+                    if (codex)
+                    {
+                        var parser = OutputParser.For("codex");
+                        parser.Emit = (kind, message, detail) => { };
+                        foreach (var line in outTask.Result.Split('\n')) parser.Line(line);
+                        answer = parser.FinalText;
+                    }
+                    else answer = Json.Str(Json.Extract(outTask.Result), "result");
+                    var j = Json.Extract(answer);
                     if (j == null) return new Dictionary<string, object> { { "error", "추천 결과를 읽지 못했어요. 다시 눌러 주세요." } };
                     return new Dictionary<string, object> { { "icon", Json.Str(j, "icon") ?? "📌" }, { "guide", Json.Str(j, "guide") ?? "" }, { "modules", Json.Arr(j, "modules").Select(Convert.ToString).Cast<object>().ToList() } };
                 }

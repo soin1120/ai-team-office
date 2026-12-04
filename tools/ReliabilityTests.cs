@@ -9,13 +9,27 @@ namespace AITeam
 {
     static class ReliabilityTests
     {
+        internal static readonly string TestRoot = Path.Combine(Path.GetTempPath(), "aiteam-reliability-" + Guid.NewGuid().ToString("N"));
+
         public static int Main(string[] args)
         {
             Console.OutputEncoding = new UTF8Encoding(false);
             Console.InputEncoding = new UTF8Encoding(false);
             if (args.Length > 0) return FakeAgent(args);
-            try { Team.RunReliabilityTests(); return 0; }
-            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            int status = 0;
+            try
+            {
+                Directory.CreateDirectory(TestRoot);
+                Sessions.TeamSessionsPath = Path.Combine(TestRoot, "team-sessions.txt");
+                Team.RunReliabilityTests();
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); status = 1; }
+            finally
+            {
+                try { Team.CleanupReliabilityData(TestRoot); }
+                catch (Exception ex) { Console.Error.WriteLine(ex); status = 1; }
+            }
+            return status;
         }
 
         static int FakeAgent(string[] args)
@@ -25,6 +39,12 @@ namespace AITeam
             var id = codex ? "codex" : gemini ? "gemini" : "claude";
             var scenario = Environment.GetEnvironmentVariable("AITEAM_TEST_SCENARIO");
             if (scenario == "stop") { Thread.Sleep(30000); return 0; }
+            if (input.Contains("작업 종류 프리셋"))
+            {
+                var recommendation = Json.Stringify(new { icon = "★", guide = "FIXTURE_GUIDE", modules = new[] { "fixture" } });
+                Console.WriteLine(Json.Stringify(new { type = "item.completed", item = new { type = "agent_message", text = recommendation } }));
+                return 0;
+            }
             var countPath = Path.Combine(Environment.CurrentDirectory, id + "-calls.txt");
             int n = File.Exists(countPath) ? int.Parse(File.ReadAllText(countPath)) : 0;
             File.WriteAllText(countPath, (++n).ToString());
@@ -35,6 +55,12 @@ namespace AITeam
                 Console.WriteLine(Json.Stringify(new { type = "result", subtype = "error", is_error = true, result = "No conversation found with session ID", num_turns = 0 }));
                 return 1;
             }
+            if (scenario == "gemini-missing" && gemini && args.Contains("--conversation"))
+            {
+                Console.WriteLine(Json.Stringify(new { @event = "result", result = new { status = "ERROR", error = "Conversation fixture not found" } }));
+                return 1;
+            }
+
             bool error =(scenario == "retry" || scenario == "revise" || scenario == "reject") && id == "claude" && n == 1 || scenario == "help" && !input.Contains("TEST_ANSWER");
             object result;
             if (error) result = "test connection interrupted";
@@ -45,7 +71,7 @@ namespace AITeam
                 Thread.Sleep(200);
                 result = new { approved = !reject, reason = reject ? "REVISE_REQUIRED" : "fixture 근거 확인", evidence = new[] { "fixture 검사" }, concerns = reject ? new[] { "REVISE_REQUIRED" } : new string[0], alternative = reject ? "REVISE_REQUIRED" : "" };
             }
-            else if (input.Contains("검토 담당")) result = new { summary = "검토 확인", verified = true, checks = new[] { "fixture 파일을 읽어 결과 확인" }, issues = new object[0] };
+            else if (input.Contains("검토 담당") || input.Contains("지난 검토에서 확인하지 못한 항목만")) result = new { summary = "검토 확인", verified = scenario != "review-incomplete" && (scenario != "review-retry" || n > 1), checks = new[] { "fixture 파일을 읽어 결과 확인" }, issues = new object[0] };
             else result = new { completion = new { done = true, completed = new[] { "fixture 처리" }, remaining = new string[0], evidence = new[] { "fixture 내용 확인" }, question = "" } };
             var resultText = result is string ? (string)result : Json.Stringify(result);
             if (!(result is string) && resultText.Contains("\"completion\"")) resultText = "■ 결과\nFIXTURE_REPORT\n```json\n" + resultText + "\n```";
@@ -63,7 +89,7 @@ namespace AITeam
         static void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL: " + name); checks++; Console.WriteLine("PASS: " + name); }
         static Team Fixture(string name)
         {
-            var root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "reliability-data", DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" + name);
+            var root = Path.Combine(ReliabilityTests.TestRoot, name);
             var t = new Team(); t.RefreshAgents = false; t.leaves.Clear(); t.workdir = root; t.runId = "20261127-120000-001"; t.sessionId = t.runId;
             t.leader = "claude"; t.members.Add("claude"); t.phase = "working"; t.request = t.prompt = "fixture"; t.OpenResults = false;
             t.agents.Add(new AgentInfo { Id = "claude", Name = "테스트", Path = System.Reflection.Assembly.GetExecutingAssembly().Location, LoggedIn = true });
@@ -81,8 +107,101 @@ namespace AITeam
             }
         }
 
+        internal static void CleanupReliabilityData(string root)
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            Check(!Directory.Exists(root), "테스트 임시 폴더 정리");
+        }
+
+        static void CheckDecemberChanges()
+        {
+            var t = Fixture("review-retry");
+            Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "review-retry");
+            Check(!t.Review() && t.tasks.Count == 1, "검토 미완료는 실행자 재작업 대신 재검토");
+            var second = Json.Parse(File.ReadAllText(Path.Combine(t.workdir, "claude-2.json")));
+            Check(Json.Str(second, "args").Contains("--resume") && !Json.Str(second, "input").Contains("검토 담당"), "같은 검토 세션에 미확인 항목 지시만 전달");
+            Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "review-incomplete");
+            t = Fixture("review-incomplete");
+            bool incomplete = false;
+            try { t.Review(); } catch (InvalidOperationException) { incomplete = true; }
+            Check(incomplete && t.tasks.Count == 1 && File.ReadAllText(Path.Combine(t.workdir, "claude-calls.txt")) == "2", "미완료가 계속되면 한 번만 재검토 후 대기");
+
+            Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "solo-effort");
+            t = Fixture("solo-effort"); AddPeers(t);
+            t.soloRun = true; t.soloReviewEffort = "low"; t.autoEffort = false;
+            t.agents.First(x => x.Id == "codex").Efforts.Add("low");
+            var artifact = Path.Combine(t.workdir, "artifact.txt"); File.WriteAllText(artifact, "result"); t.writtenFiles.Add(artifact);
+            Check(!t.Review() && File.ReadAllText(Path.Combine(t.workdir, "codex-1.json")).Contains("model_reasoning_effort=low")
+                && NormalizeReviewEffort(null) == "medium" && NormalizeReviewEffort("high") == "high", "단독 검토 강도는 실행 인자에 적용되고 기본 보통");
+
+            Check(Priority.All(id => !IsQuota("업무 한도 / exhausted / HTTP 429 / quota", id))
+                && IsQuota("You've hit your limit · resets 8pm", "claude")
+                && IsQuota("You've hit your usage limit.", "codex")
+                && IsQuota("RESOURCE_EXHAUSTED: model quota; reset tomorrow", "gemini")
+                && !IsQuota("You've hit your usage limit.", "gemini"), "CLI별 한도 오류만 소진으로 판정");
+
+            using (var entered = new ManualResetEvent(false))
+            using (var release = new ManualResetEvent(false))
+            using (var finished = new ManualResetEvent(false))
+            {
+                try
+                {
+                    Check(TryQueueUsageRefresh(() => { entered.Set(); release.WaitOne(3000); finished.Set(); })
+                        && entered.WaitOne(2000) && !finished.WaitOne(0) && !TryQueueUsageRefresh(() => { }), "사용량 조회는 비동기이며 중복 실행하지 않음");
+                }
+                finally { release.Set(); finished.WaitOne(4000); }
+            }
+
+            var exeDir = Path.GetDirectoryName(System.Windows.Forms.Application.ExecutablePath);
+            Check(t.Start("test", Path.Combine(exeDir, "."), new List<string>(), "claude", true, null, null, "solo", null, false, false, null, false, false) == ProgramFolderWarning
+                && !IsProgramFolder(t.workdir), "실행 파일 폴더는 새 업무 시작 전에 차단");
+
+            var shallow = Path.Combine(t.workdir, "a", "b", "c");
+            var deep = Path.Combine(shallow, "d"); Directory.CreateDirectory(deep);
+            var near = Path.Combine(shallow, "near.txt"); File.WriteAllText(near, "near");
+            var far = Path.Combine(deep, "far.txt"); File.WriteAllText(far, "far");
+            var changed = ChangedSince(t.workdir, Now() - 10000);
+            Check(changed.Contains(near) && !changed.Contains(far) && ChangedSince(t.workdir, Now(), 0).Count == 0, "파일 탐색은 깊이와 시간 예산 제한");
+            var old = Path.Combine(t.workdir, "old.txt"); var fresh = Path.Combine(t.workdir, "fresh.txt");
+            File.WriteAllBytes(old, new byte[] { 0xb0, 0xa1 }); File.WriteAllBytes(fresh, new byte[] { 0xb0, 0xa1 });
+            File.SetCreationTimeUtc(old, DateTime.UtcNow.AddDays(-1));
+            var findings = AutoCheck(t.workdir, new[] { old, fresh }, new TaskItem[0], Now() - 10000);
+            Check(findings.Any(x => Json.Str(x,"file") == "old.txt" && Json.Str(x,"severity") == "MINOR")
+                && findings.Any(x => Json.Str(x,"file") == "fresh.txt" && Json.Str(x,"severity") == "MAJOR"), "기존 파일 깨진 글자는 참고로만 표시");
+
+            var projects = Path.Combine(ReliabilityTests.TestRoot, "projects"); var project = Path.Combine(projects, "fixture");
+            Directory.CreateDirectory(project); File.WriteAllText(Path.Combine(project, "live.jsonl"), "{}");
+            Sessions.MarkTeam("live"); Sessions.MarkTeam("stale");
+            Check(Sessions.TeamSessionsPath == Path.Combine(ReliabilityTests.TestRoot, "team-sessions.txt") && File.ReadAllLines(Sessions.TeamSessionsPath).Contains("stale"), "테스트 세션 ID는 임시 인덱스에만 기록");
+            Sessions.PruneTeamSessions(projects);
+            Check(File.ReadAllLines(Sessions.TeamSessionsPath).SequenceEqual(new[] { "live" }), "세션 파일 없는 ID는 인덱스에서 제거");
+            var note = Sessions.TeamEventMessage(Json.Parse("{\"agent\":\"user\",\"kind\":\"note\",\"text\":\"추가 지시\"}"), "run");
+            Check(Json.Str(note, "role") == "user" && Json.Str(note, "text") == "추가 지시", "과거 세션에서 진행 중 추가 지시는 내 말");
+
+            t = Fixture("gemini-missing"); AddPeers(t);
+            Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "gemini-missing");
+            var sid = Guid.NewGuid().ToString();
+            var result = t.RunAgent("gemini", "FULL_GEMINI", false, "T1", null, null, sid, "SHORT_GEMINI");
+            Check(result.Item2 == null && File.ReadAllText(Path.Combine(t.workdir, "gemini-1.json")).Contains("--conversation")
+                && File.ReadAllText(Path.Combine(t.workdir, "gemini-2.json")).Contains("FULL_GEMINI"), "제미나이 세션이 없으면 전체 지시로 재시작");
+
+            t = Fixture("codex-extra"); AddPeers(t); t.auto = false; t.extraDirs.Add(t.workdir);
+            result = t.RunAgent("codex", "FULL_CODEX", false, "T1", null, null, sid, "SHORT_CODEX");
+            var call = Json.Parse(File.ReadAllText(Path.Combine(t.workdir, "codex-1.json")));
+            Check(result.Item2 == null && !t.CanResume("codex") && !Json.Str(call, "args").Contains("exec resume")
+                && Json.Str(call, "args").Contains("--add-dir") && Json.Str(call, "input").Contains("FULL_CODEX"), "코덱스 제한 모드 추가 폴더가 있으면 새 실행");
+
+            t.agents.First(x => x.Id == "claude").LoggedIn = false;
+            Check(Json.Str(Presets.Suggest(t.agents, "fixture", "", ""), "guide") == "FIXTURE_GUIDE", "클로드 미준비 시 코덱스 실행기로 프리셋 추천");
+
+            var root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+            var node = Agents.RunQuick("node.exe", Agents.Quote(Path.Combine(root, "tools", "test-office.cjs")), 15000);
+            Check(node.Item1 == 0, "화면·픽셀·빌드·문서 검사: " + node.Item2.Trim());
+        }
+
         public static void RunReliabilityTests()
         {
+            CheckDecemberChanges();
             var a = new TaskItem { Id = "T1", Files = new List<string> { "src/a.cs" } };
             var b = new TaskItem { Id = "T2", Files = new List<string> { "src/../src/A.cs:12" } };
             Check(FilesConflict(@"D:\fixture", a, b), "동일 파일·대소문자·상대 경로 충돌");
@@ -125,7 +244,7 @@ namespace AITeam
             Check(CompletionError("{\"completion\":{\"done\":true,\"remaining\":[],\"completed\":[\"x\"],\"evidence\":[]}}", "T1") == null, "근거 칸이 비어도 완료 보고는 통과");
             Check(CompletionError("{\"completion\":{\"done\":true,\"remaining\":[\"미확인\"],\"completed\":[\"일부\"],\"evidence\":[\"결과\"]}}", "T1") != null, "남은 업무 있는 완료 거부");
             Check(CompletionError("{\"summary\":\"정상\",\"issues\":[]}", "검토") != null, "실제 확인 근거 없는 검토 거부");
-            Check(CompletionError("{\"summary\":\"정상\",\"verified\":false,\"checks\":[\"접근 막힘\"],\"issues\":[]}", "검토") != null, "검토하지 못했는데 문제 없음 처리 거부");
+            Check(CompletionError("{\"summary\":\"정상\",\"verified\":false,\"checks\":[\"접근 막힘\"],\"issues\":[]}", "검토") == null, "검토 미완료 JSON은 재검토 분기까지 전달");
             Check(CompletionError("{\"ready\":false,\"question\":\"로그인 필요\"}", "도구 준비") != null, "도구 준비가 안 됐다고 밝히면 확인");
             Check(CompletionError("{\"ready\":true}", "도구 준비") == null && CompletionError("준비했어요", "도구 준비") == null, "도구 준비 형식 누락만으로 막지 않음");
             Check(CompletionError("검토했어요. 문제 없어요", "검토") != null, "검토는 판정 JSON이 꼭 필요");

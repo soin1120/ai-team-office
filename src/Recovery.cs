@@ -218,8 +218,7 @@ namespace AITeam
                 // 검토 결과는 판정에 그대로 쓰이므로 summary·issues는 꼭 있어야 한다 (checks는 있으면 참고)
                 if (j == null || Json.Get(j, "issues") == null || Json.Str(j, "summary") == null)
                     return "검토 결과(summary, issues)를 JSON으로 받지 못했습니다.";
-                if (Json.Str(j, "verified") != "True" && Json.Arr(j, "issues").Count == 0)
-                    return "실제 확인이 끝나지 않은 검토를 통과 처리할 수 없습니다.";
+                if (Json.Str(j, "verified") == null) return "검토 확인 여부(verified)를 받지 못했습니다.";
                 if (Json.Arr(j, "issues").Any(x => string.IsNullOrWhiteSpace(Json.Str(x, "problem")) || string.IsNullOrWhiteSpace(Json.Str(x, "evidence"))))
                     return "검토 지적에 문제 내용 또는 실제 근거가 빠졌습니다. 직접 확인한 근거를 보완해 주세요.";
                 return null;
@@ -235,12 +234,12 @@ namespace AITeam
         // resume·resumeText: 이 AI의 이전 세션을 이어서, 전체 지시서 대신 새로 알려 줄 것(resumeText)만 보낸다.
         //  이어 쓸 세션을 찾지 못하면 전체 지시서(text)로 새로 시작한다.
         Tuple<string, string, string> RunAgent(string id, string text, bool readOnly, string taskId, string effortOverride = null, List<string> denialsOut = null,
-                                               string resume = null, string resumeText = null)
+                                               string resume = null, string resumeText = null, bool singleAttempt = false)
         {
             bool taskCall = System.Text.RegularExpressions.Regex.IsMatch(taskId, @"^T\d+$");
             var instruction = taskCall
                 ? "\n마지막에 JSON 코드블록 하나로 완료 근거를 붙여: {\"completion\":{\"done\":true,\"completed\":[\"끝낸 단계\"],\"remaining\":[],\"evidence\":[\"실제 확인 방법과 결과\"],\"question\":\"\"}}. 못 끝냈으면 done:false, remaining에 빠짐없이 적고 먼저 다른 방법을 시도해. 사용자 정보가 꼭 필요하면 question에 구체적인 질문을 적어. 거짓 완료나 범위 누락 금지."
-                : taskId.StartsWith("검토", StringComparison.Ordinal) ? "\n검토 JSON에 verified(실제 확인 완료 여부), checks(확인 방법과 실제 결과 배열)를 반드시 추가해. 확인하지 못한 필수 항목은 issues에 MAJOR로 넣어. 말로만 문제없음 처리 금지." : "";
+                : taskId.StartsWith("검토", StringComparison.Ordinal) ? "\n검토 JSON에 verified(실제 확인 완료 여부), checks(확인 방법과 실제 결과 배열)를 반드시 추가해. 확인하지 못한 필수 항목은 checks에 사유를 적고 verified:false로 응답해. 확인한 결함만 issues에 넣어." : "";
             string who = id, detail = "";
             var tried = new HashSet<string>(); int attempts = 0;
             bool recovered = false;
@@ -306,6 +305,7 @@ namespace AITeam
                 if (denialsOut != null && !fullNow && denied.Any(d => FailureKind(d) == "tool_policy"))
                 { denialsOut.AddRange(denied); return Tuple.Create(r.Item1, r.Item2 ?? "도구 권한 확인이 필요합니다.", r.Item3); }
                 var error = r.Item2 ?? CompletionError(r.Item1, taskId);
+                if (singleAttempt) return Tuple.Create(r.Item1, error, r.Item3);
                 if (error == null && taskCall && completion == null && !string.IsNullOrWhiteSpace(r.Item1))
                     Log(who, "concern", "우려: 완료 근거(JSON)를 남기지 않았어요. 다시 돌리지 않고 검토·자동 점검에서 결과를 직접 확인할게요.", null, taskId);
                 // 실행 중 거절이 있었어도 대안으로 끝냈으면 그대로 통과 (결과는 검토에서 확인). '실패 시 교차 검토'를 켰을 때만 다른 AI가 따로 확인한다.
@@ -327,12 +327,13 @@ namespace AITeam
                 CaptureCheckpoints("복구 전 원인: " + error);
                 Log(who, "concern", "문제가 남아 있어 원인부터 확인하고 다른 방법으로 이어갈게요.", error, taskId);
                 attempts++; tried.Add(who);
-                if (IsQuota(error)) MarkQuota(who, error);
+                bool quotaError = IsQuota(error, who);
+                if (quotaError) MarkQuota(who, error);
                 detail = "\n[이전 시도에서 해결할 문제]\n" + error + "\n[이미 진행한 내용]\n" + Trim(r.Item1, 5000)
                     + "\n같은 명령만 반복하지 마. 원인과 대체 도구, 연결, 설정을 조사하고 수정한 뒤 실제로 재확인해. 이미 적용된 변경은 먼저 읽고 중복 적용하지 마.";
                 string next; lock (sync) next = Fallback(tried.ToArray());
                 // 실패 횟수만으로 담당을 바꾸지 않는다. 사용량 소진일 때만 실행 가능한 담당에게 인계한다.
-                if (next != null && IsQuota(error))
+                if (next != null && quotaError)
                 {
                     CaptureCheckpoints("담당 교대: " + who + " → " + next);
                     Log(next, "handoff", "진행 기록과 남은 문제를 받아 이어서 해결할게요.", detail, taskId);
@@ -342,7 +343,7 @@ namespace AITeam
                 }
                 var question = Json.Str(completion, "question") ?? Json.Str(Json.Extract(r.Item1), "question");
                 // 외부 정보가 필요한 경우 불필요한 토론이나 담당 순회를 하지 않는다.
-                bool needsUser = FailureKind(error) == "authentication" || !string.IsNullOrWhiteSpace(question) || IsQuota(error) || attempts > (CrossCheckRecovery ? 2 : 1);
+                bool needsUser = FailureKind(error) == "authentication" || !string.IsNullOrWhiteSpace(question) || quotaError || attempts > (CrossCheckRecovery ? 2 : 1);
                 if (!needsUser && !CrossCheckRecovery)
                 {
                     // 기본: 다른 AI 협의 없이, 같은 담당이 오류 내용과 진단 지침을 받아 한 번 더 시도한다. 그래도 안 되면 사용자에게 묻는다.
@@ -421,9 +422,27 @@ namespace AITeam
             }
         }
 
+        static int usageRefreshPending;
+        internal static bool TryQueueUsageRefresh(Action refresh)
+        {
+            if (Interlocked.CompareExchange(ref usageRefreshPending, 1, 0) != 0) return false;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { refresh(); } catch { }
+                finally { Interlocked.Exchange(ref usageRefreshPending, 0); }
+            });
+            return true;
+        }
+
+        void QueueUsageRefresh()
+        {
+            if (RefreshAgents) TryQueueUsageRefresh(Usage.Refresh);
+        }
+
         void PrepareTools()
         {
             if (toolsPrepared) return;
+            QueueUsageRefresh();
             while (!stopRequested)
             {
                 try { McpSetup.EnsurePython(); break; }
@@ -441,7 +460,7 @@ namespace AITeam
             if (!NeedsToolPrep(prompt) && !presetNeedsTools)
             {
                 Log(leader, "plan", "이번 일은 파일·명령 도구로 충분해서 별도 도구 준비 없이 바로 시작할게요.");
-                GetAgents(true);
+                    if (RefreshAgents) GetAgents(true);
             }
             else
             {
@@ -454,13 +473,9 @@ namespace AITeam
                 + " 로그인이나 사용자 설정이 꼭 필요하면 구체적인 질문을 작성해. 마지막 JSON: {\"ready\":true,\"recommendation\":\"사용할 도구와 이유\",\"evidence\":[\"실제 연결 확인 결과 또는 추가 연결이 불필요한 근거\"],\"question\":\"\"}", false, "도구 준비", "medium");
             if (stopRequested) return;
             Log(leader, "plan", Json.Str(Json.Extract(r.Item1), "recommendation") ?? "작업에 맞는 도구 준비를 마쳤어요.", r.Item1);
-            GetAgents(true);
+            if (RefreshAgents) GetAgents(true);
             }
-            Usage.Refresh();
-            // 사용량을 못 읽어도 작업을 멈추고 묻지 않는다. 실제 한도 오류가 나면 그때 교대한다.
-            var unknown = members.Where(id => Usage.NeedsAdvice(id)).ToList();
-            if (unknown.Count > 0)
-                Log("system", "concern", "우려: " + string.Join(", ", unknown.Select(Agents.NameOf)) + "의 남은 사용량을 지금은 읽지 못했어요. 그대로 진행하고, 실제 한도 오류가 나면 하던 일을 보존해 다른 팀원에게 넘길게요.");
+
             toolsPrepared = !stopRequested;
             SaveSnapshot();
         }

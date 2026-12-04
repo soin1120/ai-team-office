@@ -169,6 +169,7 @@ import PACK from './pixelPack.json';
   }
   // 방 안에서 팀원마다 설 자리 (발 위치, 픽셀)
   const SPOTS = {
+    exit: [[124, 316]],
     library: [[290, 78], [324, 78], [356, 78]], server: [[410, 60], [448, 84], [486, 78]], research: [[290, 176], [330, 176], [360, 150]],
     meeting: [[412, 186], [452, 188], [494, 186]], lounge: [[310, 301], [336, 301], [362, 301]], mydesk: null,
     coffee: [[60, 262], [92, 262], [180, 300]],
@@ -324,7 +325,11 @@ import PACK from './pixelPack.json';
     w.path.push([tx, ty]);
   }
   function decide(w) {
-    if (w.leave && GONE.has(w.leave.kind)) { w.visible = false; w.path = []; w.x = w.seat[0]; w.y = w.seat[1]; w.dest = 'desk'; return; }
+    if (w.leave && GONE.has(w.leave.kind)) {
+      goTo(w, 'exit');
+      w.visible = w.present && w.path.length > 0;
+      return;
+    }
     w.visible = w.present;
     const now = performance.now();
     if (w.leave && w.leave.kind === 'rest') return goTo(w, 'lounge');
@@ -383,7 +388,11 @@ import PACK from './pixelPack.json';
       const v = (x === 33 || x === 49) && y * CELL < 196 && y * CELL >= WALL_H - 2, hz = (y === 13 && x * CELL >= 264) || y === 24;
       if ((v || hz) && !doorAt(x, y)) wallLine(x * CELL + (v ? 2 : 0), y * CELL + (hz ? 3 : 0), x * CELL + (v ? 5 : 8), y * CELL + (hz ? 6 : 8));
     }
-    g.fillStyle = '#3d3128'; g.fillRect(0, 0, 2, H); g.fillRect(W - 2, 0, 2, H); g.fillRect(0, H - 2, W, 2);
+    const [exitX] = SPOTS.exit[0];
+    g.fillStyle = '#3d3128'; g.fillRect(0, 0, 2, H); g.fillRect(W - 2, 0, 2, H);
+    g.fillRect(0, H - 2, exitX - 10, 2);
+    g.fillRect(exitX + 10, H - 2, W - exitX - 10, 2);
+    g.fillStyle = '#8b6f50'; g.fillRect(exitX - 10, H - 3, 20, 3);
   }
   function drawShadow(g, x, y, w) { if (!room.shadows) return; g.fillStyle = 'rgba(0,0,0,.18)'; g.beginPath(); g.ellipse(x, y, w, 3, 0, 0, Math.PI * 2); g.fill(); }
   let last = performance.now(), clock = 0;
@@ -514,6 +523,8 @@ import PACK from './pixelPack.json';
     setTheme(name) { themeTint = ['dark', 'navy', 'forest'].includes(name) ? 'rgba(10,16,48,.18)' : null; },
     isLounge: () => loungeAll,
     // 점검용: 팀원 위치·목적지·하는 일
-    debug: () => [...workers.values()].map(w => ({ id: w.id, x: Math.round(w.x), y: Math.round(w.y), dest: w.dest, path: w.path.length, busy: w.busy, act: w.activity && w.activity.room, visible: w.visible })),
+    ...(typeof OFFICE_DEV !== 'undefined' && OFFICE_DEV ? {
+      debug: () => [...workers.values()].map(w => ({ id: w.id, x: Math.round(w.x), y: Math.round(w.y), dest: w.dest, path: w.path.length, busy: w.busy, act: w.activity && w.activity.room, visible: w.visible })),
+    } : {}),
   };
 })();

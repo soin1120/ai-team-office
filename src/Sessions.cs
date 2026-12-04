@@ -108,11 +108,9 @@ namespace AITeam
                                 while ((line = rd.ReadLine()) != null && msgs.Count < 3000)
                                 {
                                     var e = Json.Parse(line); if (e == null) continue;
-                                    var k = Json.Str(e, "kind");
-                                    if (!Natural.Contains(k)) continue;
-                                    var ag = Json.Str(e, "agent");
-                                    if (ag == "system" && k == "start") continue; // 사용자 요청과 같은 내용
-                                    msgs.Add(Msg(Json.Num(e, "ts"), ag == "system" ? "system" : "agent", ag, Json.Str(e, "text"), k, r.Id));
+
+                                    var message = TeamEventMessage(e, r.Id);
+                                    if (message != null) msgs.Add(message);
                                 }
                             }
                         var rep = Json.Str(r.Board, "finalSummary");
@@ -131,17 +129,26 @@ namespace AITeam
             return res;
         }
 
+        internal static Dictionary<string, object> TeamEventMessage(object e, string runId)
+        {
+            var kind = Json.Str(e, "kind"); var agent = Json.Str(e, "agent");
+            if (agent == "user" && kind == "note") return Msg(Json.Num(e, "ts"), "user", agent, Json.Str(e, "text"), kind, runId);
+            if (!Natural.Contains(kind) || (agent == "system" && kind == "start")) return null;
+            return Msg(Json.Num(e, "ts"), agent == "system" ? "system" : "agent", agent, Json.Str(e, "text"), kind, runId);
+        }
+
         static Dictionary<string, object> Msg(long ts, string role, string agent, string text, string kind, string runId)
         {
             var d = new Dictionary<string, object>(); d["ts"] = ts; d["role"] = role; d["agent"] = agent; d["text"] = text ?? ""; d["kind"] = kind; d["runId"] = runId; return d;
         }
 
         // ───── 팀원 클로드가 업무용으로 남긴 세션 (이어 쓰기용) — 사용자의 클로드 대화 목록에는 보이지 않게 ─────
-        static readonly string TeamSessionsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AITeam", "team-sessions.txt");
+        internal static string TeamSessionsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AITeam", "team-sessions.txt");
+        static readonly object TeamSessionsLock = new object();
         static HashSet<string> teamSessions;
         static HashSet<string> TeamSessions()
         {
-            lock (TeamSessionsPath)
+            lock (TeamSessionsLock)
             {
                 if (teamSessions == null)
                 {
@@ -153,10 +160,34 @@ namespace AITeam
         }
         public static void MarkTeam(string id)
         {
-            lock (TeamSessionsPath)
+            lock (TeamSessionsLock)
             {
                 if (!TeamSessions().Add(id)) return;
                 try { Directory.CreateDirectory(Path.GetDirectoryName(TeamSessionsPath)); File.AppendAllText(TeamSessionsPath, id + "\r\n"); } catch { }
+            }
+        }
+
+        internal static void PruneTeamSessions(string projects = null)
+        {
+            lock (TeamSessionsLock)
+            {
+                try
+                {
+                    if (!File.Exists(TeamSessionsPath)) return;
+                    var root = projects ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects");
+                    var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (Directory.Exists(root))
+                        foreach (var project in Directory.EnumerateDirectories(root))
+                            foreach (var file in Directory.EnumerateFiles(project, "*.jsonl"))
+                                live.Add(Path.GetFileNameWithoutExtension(file));
+                    var kept = File.ReadAllLines(TeamSessionsPath).Select(x => x.Trim()).Where(live.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    var pending = TeamSessionsPath + ".pending";
+                    File.WriteAllLines(pending, kept);
+                    File.Replace(pending, TeamSessionsPath, null);
+                    teamSessions = null;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
         }
 
@@ -175,7 +206,7 @@ namespace AITeam
                 var team = TeamSessions();
                 foreach (var f in files)
                 {
-                    bool mine; lock (TeamSessionsPath) mine = team.Contains(Path.GetFileNameWithoutExtension(f));
+                    bool mine; lock (TeamSessionsLock) mine = team.Contains(Path.GetFileNameWithoutExtension(f));
                     if (mine) continue; // 팀원이 업무용으로 남긴 세션
                     string cwd;
                     lock (cwdCache) cwdCache.TryGetValue(f, out cwd);

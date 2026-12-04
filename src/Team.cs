@@ -208,7 +208,7 @@ namespace AITeam
             lock (sync) quotaOut.Add(agent);
             Leave l; lock (sync) leaves.TryGetValue(agent, out l);
             if (Away(l)) return;
-            Usage.Refresh();
+            QueueUsageRefresh();
             var until = Usage.Exhausted(agent).Item2;
             if (until <= 0)
             {
@@ -599,8 +599,9 @@ namespace AITeam
         }
 
         public string Start(string userPrompt, string dir, List<string> wanted, string lead, bool autoApprove, object settings, string previous, string mode, List<string> attachments,
-                            bool remember, bool approve, string review, bool thinkOnly, bool effortAuto)
+                            bool remember, bool approve, string review, bool thinkOnly, bool effortAuto, string soloEffort = null)
         {
+            if (IsProgramFolder(dir)) return ProgramFolderWarning;
             var ms = new Dictionary<string, string[]>();
             foreach (var id in Agents.Order)
             {
@@ -622,6 +623,7 @@ namespace AITeam
                 try { Directory.CreateDirectory(dir); } catch (Exception ex) { return "작업 폴더를 만들 수 없어요: " + ex.Message; }
 
                 var fullDir = Path.GetFullPath(dir);
+                soloReviewEffort = NormalizeReviewEffort(soloEffort);
                 request = userPrompt;
                 // 세션: 이어서 지시하면 그 세션의 기록만 기억하고, 새 지시는 새 대화(기억 없음)로 시작
                 historyBlock = ""; sessionId = null;
@@ -791,7 +793,7 @@ namespace AITeam
             // 혼자 처리도 결과 품질이 그대로 사용자 답이 되므로 '낮음'으로 떨어뜨리지 않는다 (기본 높음, 최소 보통)
             var dEff = directEffort == "medium" || directEffort == "low" ? "medium" : "high";
             var r = RunAgent(leader, p.ToString(), replyOnly, "T1", dEff);
-            if (r.Item2 != null && IsQuota(r.Item2) && !stopRequested)
+            if (r.Item2 != null && IsQuota(r.Item2, leader) && !stopRequested)
             {
                 MarkQuota(leader, r.Item2);
                 if (SwitchLeader("의 사용량이 바닥나서")) { lock (sync) t.Owner = leader; r = RunAgent(leader, p.ToString(), replyOnly, "T1", dEff); }
@@ -940,7 +942,7 @@ namespace AITeam
             var planEffort = autoEffort && (prompt ?? "").Length < 400 && !(prompt ?? "").Contains("[사용자가 선택한 참고 파일") ? "medium" : "high";
             var r = RunAgent(leader, p.ToString(), true, "계획", planEffort);
             if (stopRequested) return null;
-            if (r.Item2 != null && IsQuota(r.Item2))
+            if (r.Item2 != null && IsQuota(r.Item2, leader))
             {
                 MarkQuota(leader, r.Item2);
                 if (SwitchLeader("의 사용량이 바닥나서")) return Plan(forceTeam, revision); // 새 팀장이 처음부터 계획
@@ -1214,7 +1216,7 @@ namespace AITeam
             lock (sync) if (paused) { t.Status = "todo"; t.Resume = true; return; } // 다른 업무 때문에 전체가 멈춘 경우: 재개되면 이어서
 
             // ② 사용량이 바닥났으면: 다른 팀원에게 넘겨서 이 작업 안에서 끝낸다
-            if (r.Item2 != null && IsQuota(r.Item2))
+            if (r.Item2 != null && IsQuota(r.Item2, t.Owner))
             {
                 // 우선순위(클로드 → 코덱스 → 제미나이) 중 활성·사용량 남은 팀원에게 넘겨서 끊기지 않게
                 MarkQuota(t.Owner, r.Item2);
@@ -1314,6 +1316,7 @@ namespace AITeam
                     runId = id; sessionId = Json.Str(b, "sessionId") ?? id; workdir = dir; request = Json.Str(b, "request") ?? ""; prompt = Json.Str(b, "promptFull") ?? request;
                     leader = Json.Str(b, "leader") ?? "claude"; members = Json.Arr(b, "members").Select(Convert.ToString).ToList();
                     auto = Json.Str(b, "fullAccess") == "True"; leaderThinks = Json.Str(b, "leaderThinks") != "False"; autoEffort = Json.Str(b, "autoEffort") != "False";
+                    soloReviewEffort = NormalizeReviewEffort(Json.Str(b, "soloReviewEffort"));
                     reviewMode = Json.Str(b, "reviewMode") ?? "simple"; needApproval = false; runMode = Json.Str(b, "mode") ?? "team"; soloRun = runMode == "" || runMode == "solo";
                     planSummary = Json.Str(b, "planSummary") ?? ""; contract = Json.Str(b, "contract") ?? ""; finalSummary = "";
                     round = (int)Json.Num(b, "round"); reworkRounds = (int)Json.Num(b, "reworkRounds"); historyBlock = Json.Str(b, "historyBlock") ?? "";
@@ -1375,11 +1378,31 @@ namespace AITeam
             if (File.Exists(sp)) try { secretGuide = File.ReadAllText(sp, Encoding.UTF8).Trim(); secretName = "AGENTS.local.md"; secretValues = SecretValuesOf(secretGuide); ProtectSecretFromGit(dir); } catch { secretGuide = ""; }
         }
 
-        static bool IsQuota(string err)
+        static bool IsQuota(string err, string agent)
         {
-            var e = (err ?? "").ToLowerInvariant();
-            return e.Contains("quota") || e.Contains("rate limit") || e.Contains("rate_limit") || e.Contains("usage limit") || e.Contains("resource_exhausted")
-                || e.Contains("exhausted") || e.Contains(" 429") || e.Contains("limit reached") || e.Contains("한도") || e.Contains("할당량");
+            string pattern;
+            switch (agent)
+            {
+                case "claude": pattern = @"you(?:'ve| have) hit your (?:usage )?limit\s*[·—-]\s*resets"; break;
+                case "codex": pattern = @"you(?:'ve| have) hit your usage limit\b|""(?:code|type)""\s*:\s*""usage_limit_reached"""; break;
+                case "gemini": pattern = @"(?:RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED).{0,300}(?:quota|reset)|(?:quota|reset).{0,300}RESOURCE_EXHAUSTED|quota exhausted for (?:this |the )?model"; break;
+                default: return false;
+            }
+            return System.Text.RegularExpressions.Regex.IsMatch(err ?? "", pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+        }
+
+        string soloReviewEffort = "medium";
+        internal static string NormalizeReviewEffort(string value) { return value == "low" || value == "high" ? value : "medium"; }
+        internal const string ProgramFolderWarning = "프로그램 폴더에는 작업을 맡길 수 없어요. 다른 작업 폴더를 골라 주세요.";
+        internal static bool IsProgramFolder(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return false;
+            try
+            {
+                return string.Equals(Path.GetFullPath(dir).TrimEnd('\\', '/'),
+                    Path.GetDirectoryName(System.Windows.Forms.Application.ExecutablePath).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
         }
 
         // 검토 관점 (claude-taskforce의 병렬 리뷰어 구성 참고)
@@ -1457,8 +1480,9 @@ namespace AITeam
                 {
                     try
                     {
-                    var r = RunAgent(who, prompt2, true, tag, focus >= 0 ? ReviewFocus[focus][3] : "medium", null, rsid, rtext);
-                    if (r.Item2 != null && IsQuota(r.Item2) && !stopRequested)
+                    var effort = soloRun ? soloReviewEffort : focus >= 0 ? ReviewFocus[focus][3] : "medium";
+                    var r = RunAgent(who, prompt2, true, tag, effort, null, rsid, rtext);
+                    if (r.Item2 != null && IsQuota(r.Item2, who) && !stopRequested)
                     {
                         // 검토자가 바닥나면 우선순위 다음 팀원이 대신 검토
                         MarkQuota(who, r.Item2);
@@ -1468,7 +1492,7 @@ namespace AITeam
                         {
                             Log(sub, "assign", Agents.NameOf(who) + " 대신 제가 이 검토를 맡을게요.", null, "검토");
                             who = sub;
-                            r = RunAgent(who, prompt2, true, "검토" + (focus < 0 ? "" : "-" + (focus + 1)), focus >= 0 ? ReviewFocus[focus][3] : "medium");
+                            r = RunAgent(who, prompt2, true, tag, effort);
                         }
                     }
                     else if (r.Item2 != null && Json.Extract(r.Item1) == null && !stopRequested)
@@ -1479,8 +1503,14 @@ namespace AITeam
                         {
                             Log(sub, "assign", Agents.NameOf(who) + " 씨 검토가 막혀서 제가 대신 볼게요.", r.Item2, "검토");
                             who = sub;
-                            r = RunAgent(who, prompt2, true, "검토" + (focus < 0 ? "" : "-" + (focus + 1)), focus >= 0 ? ReviewFocus[focus][3] : "medium");
+                            r = RunAgent(who, prompt2, true, tag, effort);
                         }
+                    }
+                    if (r.Item2 == null && Json.Str(Json.Extract(r.Item1), "verified") == "False" && !stopRequested)
+                    {
+                        const string retry = "지난 검토에서 확인하지 못한 항목만 대체 방법으로 직접 확인해. 산출물은 수정하지 마. 기존 지적을 포함한 최종 검토 JSON을 반환해.";
+                        Log(who, "review", "확인하지 못한 항목을 같은 검토자가 한 번 더 확인해요.", null, tag);
+                        r = RunAgent(who, prompt2 + "\n" + retry, true, tag, effort, null, SessionOf(who, tag), retry, singleAttempt: true);
                     }
                     lock (results) results[idx] = new object[] { who, focus, Json.Extract(r.Item1), r.Item1, r.Item2 };
                     }
@@ -1529,8 +1559,8 @@ namespace AITeam
                     throw new InvalidOperationException(label + " 검토를 다시 진행해야 합니다: " + ((string)arr[4] ?? Trim(raw, 800)));
                 }
                 var found = new List<Dictionary<string, object>>();
-                if (Json.Str(j, "verified") != "True")
-                    found.Add(new Dictionary<string, object> { { "severity", "MAJOR" }, { "task", null }, { "file", null }, { "problem", "필수 확인이 끝나지 않았습니다." }, { "fix", "대체 도구로 실제 결과를 확인하고 근거를 제출합니다." }, { "evidence", Json.Stringify(Json.Get(j, "checks")) }, { "rule", false }, { "apply", true }, { "reviewer", who }, { "focus", label }, { "round", round } });
+                if (Json.Str(j, "verified") != "True" || arr[4] != null)
+                    throw new InvalidOperationException(label + "에서 확인을 마치지 못했습니다: " + Trim((string)arr[4] ?? Json.Stringify(Json.Get(j, "checks")), 1200));
                 foreach (var it in Json.Arr(j, "issues"))
                 {
                     var sev = (Json.Str(it, "severity") ?? "MINOR").ToUpperInvariant();
@@ -1568,7 +1598,7 @@ namespace AITeam
             // 자동 점검: 판단 없는 사실 확인은 AI 없이 프로그램이 직접 (토큰 0)
             List<string> written; lock (sync) written = writtenFiles.ToList();
             List<Dictionary<string, object>> autoFound;
-            try { autoFound = AutoCheck(workdir, written, all); }
+            try { autoFound = AutoCheck(workdir, written, all, startTs); }
             catch (Exception ex) { autoFound = new List<Dictionary<string, object>>(); Log("system", "concern", "자동 점검을 끝내지 못했어요. AI 검토 결과로만 판단할게요.", ex.Message, "검토"); }
             var autoAdded = new List<Dictionary<string, object>>();
             foreach (var d in autoFound)
@@ -1727,7 +1757,7 @@ namespace AITeam
             }
             p.AppendLine("[답변 형식] 마지막에 아래 JSON 하나만 출력해. summary는 사용자에게 보여줄 한국어 결과 보고(만든 것, 실행 방법, 확인한 것, 확인 못 한 것).");
             p.AppendLine("```json");
-            p.AppendLine("{\"summary\":\"...\",\"issues\":[{\"severity\":\"MAJOR\",\"task\":\"T2\",\"file\":\"경로\",\"problem\":\"무엇이 문제인지\",\"evidence\":\"근거\",\"fix\":\"어떻게 고칠지\",\"rule\":false,\"apply\":false}],\"rulings\":[{\"task\":\"T5\",\"point\":\"반론 요지\",\"verdict\":\"인정 또는 유지\",\"reason\":\"판정 근거\"}],\"brief\":{\"made\":\"무엇을 어디에 만들었는지 한 문장\",\"fixed\":\"고친 것 한 문장(없으면 빈칸)\",\"remaining\":\"남은 문제 한 문장(없으면 빈칸)\",\"next\":\"사용자가 직접 정할 것 한 문장(없으면 빈칸)\"}}");
+            p.AppendLine("{\"verified\":true,\"checks\":[\"직접 확인한 결과\"],\"summary\":\"...\",\"issues\":[{\"severity\":\"MAJOR\",\"task\":\"T2\",\"file\":\"경로\",\"problem\":\"무엇이 문제인지\",\"evidence\":\"근거\",\"fix\":\"어떻게 고칠지\",\"rule\":false,\"apply\":false}],\"rulings\":[{\"task\":\"T5\",\"point\":\"반론 요지\",\"verdict\":\"인정 또는 유지\",\"reason\":\"판정 근거\"}],\"brief\":{\"made\":\"무엇을 어디에 만들었는지 한 문장\",\"fixed\":\"고친 것 한 문장(없으면 빈칸)\",\"remaining\":\"남은 문제 한 문장(없으면 빈칸)\",\"next\":\"사용자가 직접 정할 것 한 문장(없으면 빈칸)\"}}");
             p.AppendLine("```");
             return p.ToString();
         }
@@ -1842,7 +1872,7 @@ namespace AITeam
                 rtext = sb.ToString() + "\n" + (at >= 0 ? full.Substring(at) : full);
             }
             var r = RunAgent(leader, full, true, "보고", rsid != null ? "medium" : "high", null, rsid, rtext);
-            if (r.Item2 != null && IsQuota(r.Item2) && !stopRequested)
+            if (r.Item2 != null && IsQuota(r.Item2, leader) && !stopRequested)
             {
                 MarkQuota(leader, r.Item2);
                 if (SwitchLeader("의 사용량이 바닥나서")) r = RunAgent(leader, p.ToString(), true, "보고", "high");
@@ -1929,7 +1959,8 @@ namespace AITeam
             if (id == "gemini" && geminiModelOverride != null) ms = new[] { geminiModelOverride, ms[1] };
             // 모델을 따로 고르지 않았으면 그 AI의 기본 모델 (클로드 = Opus 5.5)
             if (string.IsNullOrEmpty(ms[0]) && id == "claude" && info != null && info.DefaultModel != null) ms = new[] { info.DefaultModel, ms[1] };
-            var eff = autoEffort && effortOverride != null ? Agents.FitEffort(info, effortOverride) : ms[1];
+            bool useOverride = autoEffort || (soloRun && taskId == "검토");
+            var eff = useOverride && effortOverride != null ? Agents.FitEffort(info, effortOverride) : ms[1];
             // agy에서 Gemini가 아닌 모델(Claude·GPT)로 돌 때는 --effort 옵션을 받지 않는다
             if (id == "gemini" && ms[0] != null && !ms[0].StartsWith("gemini", StringComparison.OrdinalIgnoreCase)) eff = null;
             List<string> mcpNames; bool full;
@@ -2178,7 +2209,7 @@ namespace AITeam
                     // 관리자 권한으로 다시 열었을 때 이어서 하기 위한 정보
                     st["promptFull"] = prompt; st["historyBlock"] = historyBlock; st["images"] = imageAttachments; st["reworkRounds"] = reworkRounds;
                     st["toolsPrepared"] = toolsPrepared; st["openResults"] = OpenResults; st["chatter"] = Chatter; st["crossCheck"] = CrossCheckRecovery; st["preset"] = Preset;
-                    st["writtenFiles"] = writtenFiles.ToList();
+                    st["writtenFiles"] = writtenFiles.ToList(); st["soloReviewEffort"] = soloReviewEffort;
                     st["modelSettings"] = modelSettings.ToDictionary(kv => kv.Key, kv => (object)new Dictionary<string, object> { { "model", kv.Value[0] }, { "effort", kv.Value[1] } });
                 st.Remove("events");
                 var path = Path.Combine(workdir, ".aiteam", runId, "board.json");

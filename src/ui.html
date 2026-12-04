@@ -178,7 +178,7 @@
   .office-wrap { overflow: hidden; flex: none; }
   #officeScene { height: clamp(300px, 50vh, 640px); position: relative; overflow: hidden; background: #cfe3ec; }
   #officeScene canvas { display: block; width: 100%; height: 100%; }
-  .scene-bar { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 72%; z-index: 2; }
+  .scene-bar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; padding: 8px 10px; }
   .scene-bar button { background: rgba(255,255,255,.9); color: #232833; border: 0; box-shadow: 0 1px 5px rgba(0,0,0,.18); font-size: 12px; padding: 5px 11px; border-radius: 99px; backdrop-filter: blur(4px); }
   .scene-bar button:hover:not(:disabled) { background: #fff; }
   .scene-bar button.on { background: #2f9d6e; color: #fff; }
@@ -471,7 +471,7 @@
 
   @media (max-width: 1500px) { .brand .say { max-width: 220px; } }
   @media (max-width: 1400px) { .brand .say { display: none; } .phase { padding: 3px 7px; } .side { grid-template-columns: 160px minmax(0, 1fr); } .keyhint { display: none; } .team { gap: 8px; padding: 10px; } }
-  @media (max-width: 1150px) { body { overflow: auto; } main { grid-template-columns: 1fr; overflow-y: auto; } .col { overflow: visible; } .side { height: 760px; } .team { grid-template-columns: 1fr; } .phases { display: none; } }
+  @media (max-width: 1150px) { body { overflow: auto; } main { flex: none; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow: visible; } .col { overflow: visible; } .side { height: 760px; } .team { grid-template-columns: 1fr; } .phases { display: none; } }
 
   /* ── 로그 보기 막대·묶음 (디스코드처럼 읽기 쉽게) ── */
   .logbar { display: flex; align-items: center; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line2); background: var(--panel); flex-wrap: wrap; font-size: 12px; }
@@ -563,8 +563,7 @@
   <div class="col">
     <section class="office-wrap">
       <h2>🏢 사무실 <span class="sub">지금 다들 뭐 하는지 볼까요</span><span class="sp"></span><span id="sceneStatus" class="sub"></span></h2>
-      <div id="officeScene">
-        <div class="scene-bar">
+      <div class="scene-bar">
           <button data-view="overview">⛶ 전체 보기</button>
           <button data-view="first">👁 1인칭</button>
           <button data-view="default">↺ 기본 시점</button>
@@ -572,7 +571,8 @@
           <button id="btnRestRoom" style="display:none">😴 수면실</button>
           <button id="btnXray">◐ 가린 모습 보기</button>
           <button id="btnCustom">🎨 꾸미기</button>
-        </div>
+      </div>
+      <div id="officeScene">
         <div class="scene-hint">캐릭터를 누르면 신분증 · 마우스를 올리면 지금 어디서 무엇을 하는지 · 휠로 확대, 드래그로 이동</div>
       </div>
       <div class="team" id="team"></div>
@@ -644,7 +644,8 @@
           <div class="opts">
             <label>실행 방식 <select id="runMode"><option value="">기본 (한 명이 끝까지 + 다른 AI가 검토)</option><option value="team">팀 작업 (업무를 나눠 동시에)</option><option value="quick">팀장이 간단히 수정</option><option value="reply">답변만</option></select></label>
             <label title="작업 종류를 고르면 그 종류의 지침과 모듈(MCP·도구)이 팀원 모두에게 전달돼요.">작업 종류 <select id="preset"><option value="">없음 (일반)</option></select> <button class="small ghost" id="presetEdit" type="button">프리셋 관리</button></label>
-            <label>검토 <select id="reviewMode"><option value="simple">간단히 (1명)</option><option value="thorough">꼼꼼히 (관점별 동시 검토 + 보고서)</option></select></label>
+            <label>팀 검토 <select id="reviewMode"><option value="simple">간단히 (1명)</option><option value="thorough">꼼꼼히 (관점별 동시 검토 + 보고서)</option></select></label>
+            <label>단독 교차 검토 강도 <select id="soloReviewEffort"><option value="low">낮음</option><option value="medium" selected>보통</option><option value="high">높음</option></select></label>
             <label title="이 대화를 이어서 말할 때, 같은 대화 안에서 했던 일만 기억해요. 다른 대화 내용은 섞지 않아요."><input type="checkbox" id="remember" checked> 이어서 말할 때 이 대화 기억하기 <span id="memInfo"></span></label>
             <label title="'팀 작업' 방식에서 업무 분담안을 먼저 보여 드리고 승인받아요."><input type="checkbox" id="approve"> 계획 보고 승인받고 진행 (팀 작업)</label>
             <label title="일이 끝나면 만든 웹페이지는 크롬으로, 문서(한/글·PPT·엑셀·PDF)는 기본 프로그램으로 바로 띄워요."><input type="checkbox" id="openResults" checked> 끝나면 결과 바로 띄우기</label>
@@ -1140,11 +1141,15 @@ $('run').onclick = async () => {
       if (!r.id) throw new Error(r.error || '첨부 파일을 올리지 못했어요.'); ids.push(r.id);
     }
     const body = { prompt: text, workdir: workdir(), attachments: ids, mode: $('runMode').value,
-      approve: $('approve').checked, review: $('reviewMode').value, openResults: $('openResults').checked, chatter: $('chatter').checked, crossCheck: $('crossCheck').checked, preset: $('preset').value,
+      approve: $('approve').checked, review: $('reviewMode').value, soloReviewEffort: $('soloReviewEffort').value, openResults: $('openResults').checked, chatter: $('chatter').checked, crossCheck: $('crossCheck').checked, preset: $('preset').value,
       thinkOnly: $('thinkOnly').checked, autoEffort: $('autoEffort').checked,
       agents: chosen(), leader: $('leader').value, auto: $('auto').checked, settings: modelCfg() };
     if (previous) { body.previous = previous; body.remember = $('remember').checked; } else body.remember = false;
     const r = await post('/api/run', body);
+    if (r.pickFolder) {
+      $('runErr').textContent = r.error;
+      await $('pick').onclick();
+    }
     if (r.error) throw new Error(r.error);
     attachments = []; renderAttachments(); continuation = null;
     pendingNew = { prevRun: state?.runId || null, at: Date.now() };
@@ -1157,7 +1162,7 @@ $('run').onclick = async () => {
   finally { sending = false; $('run').disabled = false; updateComposer(); }
 };
 $('stop').onclick = () => { if (confirm('지금 하던 일을 멈출까요?')) post('/api/stop').catch(e => toast(e.message)); };
-['remember', 'approve', 'openResults', 'chatter', 'crossCheck', 'preset', 'reviewMode', 'runMode', 'thinkOnly', 'autoEffort', 'auto'].forEach(id => {
+['remember', 'approve', 'openResults', 'chatter', 'crossCheck', 'preset', 'reviewMode', 'soloReviewEffort', 'runMode', 'thinkOnly', 'autoEffort', 'auto'].forEach(id => {
   const n = $(id), saved = localStorage.getItem('opt:' + id);
   if (saved != null) { if (n.type === 'checkbox') n.checked = saved === '1'; else n.value = saved; }
   n.onchange = () => localStorage.setItem('opt:' + id, n.type === 'checkbox' ? (n.checked ? '1' : '0') : n.value);

@@ -50,6 +50,7 @@ namespace AITeam
                 try { Port = int.Parse(File.ReadAllText(Path.Combine(DataDir, "port.txt"))); OpenWindow(); } catch { }
                 return;
             }
+            Sessions.PruneTeamSessions();
             if (resumeDir != null)
                 new Thread(() =>
                 {
@@ -545,17 +546,17 @@ namespace AITeam
                         Team.I.Preset = Presets.Get(Json.Str(j, "preset"));
                         var err = Team.I.Start(Json.Str(j, "prompt") ?? "", Json.Str(j, "workdir") ?? "", wanted, Json.Str(j, "leader") ?? "claude", autoFlag, Json.Get(j, "settings"), Json.Str(j, "previous"), Json.Str(j, "mode"), attachmentPaths,
                             Json.Str(j, "remember") != "False", Json.Str(j, "approve") == "True", Json.Str(j, "review"),
-                            Json.Str(j, "thinkOnly") != "False", Json.Str(j, "autoEffort") != "False");
-                        var d = new Dictionary<string, object>(); d["error"] = err; SendJson(res, d); return;
+                            Json.Str(j, "thinkOnly") != "False", Json.Str(j, "autoEffort") != "False", Json.Str(j, "soloReviewEffort"));
+                        SendJson(res, new { error = err, pickFolder = err == Team.ProgramFolderWarning }); return;
                     }
                     if (path == "/api/stop") { Team.I.Stop(); SendJson(res, true); return; }
                     if (path == "/api/note") { SendJson(res, new { error = Team.I.AddNote(Json.Str(j, "text")) }); return; } // 진행 중 추가 지시
                     if (path == "/api/presets") { SendJson(res, new { error = Presets.Save(Json.Get(j, "presets")) }); return; }
                     if (path == "/api/preset-suggest")
                     {
-                        var cl = Team.I.GetAgents(false).FirstOrDefault(a => a.Id == "claude");
-                        var mcpNames = string.Join(", ", Team.I.GetAgents(false).SelectMany(a => a.McpNames).Distinct().ToArray());
-                        SendJson(res, Presets.Suggest(cl, Json.Str(j, "name") ?? "", Json.Str(j, "desc"), mcpNames)); return;
+                        var available = Team.I.GetAgents(false);
+                        var mcpNames = string.Join(", ", available.SelectMany(a => a.McpNames).Distinct().ToArray());
+                        SendJson(res, Presets.Suggest(available, Json.Str(j, "name") ?? "", Json.Str(j, "desc"), mcpNames)); return;
                     }
                     if (path == "/api/notify")
                     {

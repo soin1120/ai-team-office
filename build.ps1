@@ -1,5 +1,5 @@
 ﻿# AI 팀 사무실 빌드: Windows 기본 .NET Framework 컴파일러로 단일 exe를 만든다 (추가 설치 불필요)
-param([string]$OutputPath)
+param([string]$OutputPath, [switch]$Development)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = Join-Path $root 'obj'   # 중간 산출물(3D 번들·아이콘)만 둔다
@@ -10,7 +10,8 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 $bundler = Join-Path $root 'node_modules\.bin\esbuild.cmd'
 if (-not (Test-Path $bundler)) { throw '프로젝트 폴더에서 npm ci를 먼저 실행하세요.' }
 $officeBundle = Join-Path $dist 'office.bundle.js'
-& $bundler (Join-Path $root 'src\office.js') --bundle --minify --charset=utf8 --log-level=error "--outfile=$officeBundle"
+$officeDev = if ($Development) { "true" } else { "false" }
+& $bundler (Join-Path $root 'src\office.js') --bundle --minify --charset=utf8 --log-level=error "--define:OFFICE_DEV=$officeDev" "--outfile=$officeBundle"
 if ($LASTEXITCODE -ne 0) { throw '3D 사무실 빌드 실패' }
 
 # 1) 아이콘 만들기 (256px PNG를 담은 .ico)
