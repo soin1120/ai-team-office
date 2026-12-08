@@ -35,7 +35,7 @@ namespace AITeam
             {
                 if (!Busy) return "지금 진행 중인 일이 없어요. 그냥 보내면 이어서 말하기로 시작해요.";
                 if (phase == "summary") return "최종 보고를 정리하는 중이에요. 끝난 뒤 이어서 말해 주세요.";
-                if (phase == "needs_input") return "지금은 팀이 질문에 대한 답을 기다리고 있어요. 질문 칸에 답해 주세요.";
+                if (phase == "needs_input" || phase == "review_waiting") return "지금은 팀이 질문에 대한 답을 기다리고 있어요. 질문 칸에 답해 주세요.";
                 pendingNotes.Add(Mask(text));
                 running = procs.Where(kv => System.Text.RegularExpressions.Regex.IsMatch(kv.Key.Split('#').ElementAtOrDefault(1) ?? "", @"^T\d+$")).ToList();
                 foreach (var kv in running) interrupted.Add(kv.Key.Split('#')[1]);
@@ -57,15 +57,21 @@ namespace AITeam
             lock (sync)
             {
                 if (!interrupted.Remove(taskId ?? "") || pendingNotes.Count == 0) return null;
-                var s = string.Join("\n", pendingNotes.Select(n => "- " + n).ToArray()); pendingNotes.Clear(); return s;
+                return TakeQueuedNotes(taskId);
             }
         }
-        string TakeQueuedNotes()
+        string TakeQueuedNotes(string taskId = null)
         {
             lock (sync)
             {
                 if (pendingNotes.Count == 0) return null;
-                var s = string.Join("\n", pendingNotes.Select(n => "- " + n).ToArray()); pendingNotes.Clear(); return s;
+                var s = string.Join("\n", pendingNotes.Select(n => "- " + n).ToArray());
+                if (taskId != null)
+                {
+                    string older; inFlightNotes.TryGetValue(taskId, out older);
+                    inFlightNotes[taskId] = older == null ? s : older + "\n" + s;
+                }
+                pendingNotes.Clear(); return s;
             }
         }
         static string NoteBlock(string notes)
@@ -87,30 +93,37 @@ namespace AITeam
             }
         }
 
-        string AskForHelp(string taskId, string question, string detail)
+        // autoResolve: 사용자가 답하지 않아도 저절로 풀리는 조건 (예: 로그인 창에서 로그인 완료). 3초마다 확인해 참이면 자동으로 이어간다.
+        string AskForHelp(string taskId, string question, string detail, bool review = false, Func<bool> autoResolve = null, string autoAnswer = null)
         {
             var key = Guid.NewGuid().ToString("N");
             lock (sync)
             {
                 if (stopRequested) return null;
                 if (helpRequests.Count == 0) helpReturnPhase = phase;
-                phase = "needs_input";
-                helpRequests[key] = new Dictionary<string, object> { { "id", key }, { "taskId", taskId }, { "question", Mask(question) }, { "detail", Mask(detail) } };
+                phase = review ? "review_waiting" : "needs_input";
+                helpRequests[key] = new Dictionary<string, object> { { "id", key }, { "taskId", taskId }, { "question", Mask(question) }, { "detail", Mask(detail) }, { "category", review ? "review" : "work" } };
             }
             Log("system", "approval", question, detail, taskId);
             try { CaptureCheckpoints("사용자 답변 대기"); }
             catch (Exception ex) { lock (sync) { var q = (Dictionary<string, object>)helpRequests[key]; q["detail"] = Mask(detail + "\n진행 기록 저장 문제: " + ex.Message); } }
             string answer = null;
+            int tick = 0;
             while (!stopRequested)
             {
                 lock (sync) if (helpAnswers.TryGetValue(key, out answer)) break;
                 Thread.Sleep(250);
+                if (autoResolve != null && ++tick % 12 == 0)
+                {
+                    bool done = false; try { done = autoResolve(); } catch { }
+                    if (done) { answer = autoAnswer ?? "자동으로 확인됨"; Log("system", "info", answer, null, taskId); break; }
+                }
             }
             lock (sync)
             {
                 helpRequests.Remove(key); helpAnswers.Remove(key);
-                if (helpRequests.Count == 0 && phase == "needs_input") phase = helpReturnPhase ?? "working";
-                if (answer != null)
+                if (helpRequests.Count == 0 && (phase == "needs_input" || phase == "review_waiting")) phase = helpReturnPhase ?? "working";
+                if (answer != null && !review)
                 {
                     var task = tasks.FirstOrDefault(t => t.Id == taskId);
                     if (task != null) task.Detail += "\n[사용자가 확인한 내용] " + answer;
@@ -251,6 +264,11 @@ namespace AITeam
             }
             string pendingResume = resume != null && resumeText != null && !recovered ? resume : null;
             string pendingText = resumeText;
+            if (taskCall)
+            {
+                string previousNote; lock (sync) inFlightNotes.TryGetValue(taskId, out previousNote);
+                if (previousNote != null) { detail += "\n" + NoteBlock(previousNote); pendingText += "\n" + NoteBlock(previousNote); }
+            }
             while (!stopRequested)
             {
                 while (!stopRequested) { bool wait; lock (sync) wait = paused || (helpRequests.Count > 0 && !helpRequests.Values.Any(x => Json.Str(x, "taskId") == taskId)); if (!wait) break; Thread.Sleep(250); }
@@ -261,7 +279,7 @@ namespace AITeam
                 var rs = pendingResume != null && CanResume(who) ? pendingResume : null;
                 pendingResume = null;
                 // 모아 둔 추가 지시가 있으면 이 업무에 반영
-                if (taskCall) { var queued = TakeQueuedNotes(); if (queued != null) { if (rs != null) pendingText += "\n\n" + NoteBlock(queued); else detail += "\n\n" + NoteBlock(queued); } }
+                if (taskCall) { var queued = TakeQueuedNotes(taskId); if (queued != null) { SaveSnapshot(); if (rs != null) pendingText += "\n\n" + NoteBlock(queued); else detail += "\n\n" + NoteBlock(queued); } }
                 try
                 {
                     if (rs != null)
@@ -285,6 +303,7 @@ namespace AITeam
                 if (note != null)
                 {
                     pendingResume = SessionOf(who, taskId);
+                    SaveSnapshot();
                     if (pendingResume != null) pendingText = NoteBlock(note);
                     else detail += "\n\n" + NoteBlock(note) + "\n[멈추기 전까지 한 내용]\n" + Trim(r.Item1, 4000);
                     Log(who, "memory", "추가로 하신 말을 반영해서 이어서 할게요.", note, taskId);
@@ -309,18 +328,18 @@ namespace AITeam
                 if (error == null && taskCall && completion == null && !string.IsNullOrWhiteSpace(r.Item1))
                     Log(who, "concern", "우려: 완료 근거(JSON)를 남기지 않았어요. 다시 돌리지 않고 검토·자동 점검에서 결과를 직접 확인할게요.", null, taskId);
                 // 실행 중 거절이 있었어도 대안으로 끝냈으면 그대로 통과 (결과는 검토에서 확인). '실패 시 교차 검토'를 켰을 때만 다른 AI가 따로 확인한다.
-                if (error == null && denied.Count > 0 && !CrossCheckRecovery) return r;
+                if (error == null && denied.Count > 0 && !CrossCheckRecovery) { if (taskCall) lock (sync) inFlightNotes.Remove(taskId); return r; }
                 if (error == null && denied.Count > 0)
                 {
                     string denialReview;
-                    if (PeerVerdicts(who, taskId, "원래 업무:\n" + text + "\n중간 거절 기록:\n" + string.Join("\n", denied) + "\n최종 결과:\n" + r.Item1, true, out denialReview)) return r;
+                    if (PeerVerdicts(who, taskId, "원래 업무:\n" + text + "\n중간 거절 기록:\n" + string.Join("\n", denied) + "\n최종 결과:\n" + r.Item1, true, out denialReview)) { if (taskCall) lock (sync) inFlightNotes.Remove(taskId); return r; }
                     error = string.Join("\n", denied) + "\n거절된 단계 해결 여부 검토:\n" + denialReview;
                 }
                 if (error == null && !string.IsNullOrWhiteSpace(r.Item1))
                 {
-                    if (!recovered || !CrossCheckRecovery) return r;
+                    if (!recovered || !CrossCheckRecovery) { if (taskCall) lock (sync) inFlightNotes.Remove(taskId); return r; }
                     string verification;
-                    if (PeerVerdicts(who, taskId, "원래 업무:\n" + text + "\n검토된 대안:\n" + detail + "\n복구 결과:\n" + r.Item1, true, out verification)) return r;
+                    if (PeerVerdicts(who, taskId, "원래 업무:\n" + text + "\n검토된 대안:\n" + detail + "\n복구 결과:\n" + r.Item1, true, out verification)) { if (taskCall) lock (sync) inFlightNotes.Remove(taskId); return r; }
                     error = "복구 결과의 독립 확인이 통과하지 못했습니다.\n" + verification;
                 }
                 error = error ?? "응답이 비어 있습니다.";
@@ -331,7 +350,7 @@ namespace AITeam
                 if (quotaError) MarkQuota(who, error);
                 detail = "\n[이전 시도에서 해결할 문제]\n" + error + "\n[이미 진행한 내용]\n" + Trim(r.Item1, 5000)
                     + "\n같은 명령만 반복하지 마. 원인과 대체 도구, 연결, 설정을 조사하고 수정한 뒤 실제로 재확인해. 이미 적용된 변경은 먼저 읽고 중복 적용하지 마.";
-                string next; lock (sync) next = Fallback(tried.ToArray());
+                string next; lock (sync) next = soloRun && taskId.StartsWith("검토", StringComparison.Ordinal) ? IndependentReviewer(tried.ToArray()) : Fallback(tried.ToArray());
                 // 실패 횟수만으로 담당을 바꾸지 않는다. 사용량 소진일 때만 실행 가능한 담당에게 인계한다.
                 if (next != null && quotaError)
                 {
@@ -372,10 +391,21 @@ namespace AITeam
                     detail += "\n[대안 교차 검토 결과]\n" + approvedPlan;
                 }
                 if (stopRequested) break;
+                // 이 AI 자체의 로그인이 끊겼으면: 로그인 창을 바로 열고, 로그인되는 즉시 같은 업무를 이어간다 (사용자는 브라우저 로그인만)
+                Func<bool> loginBack = null; string loginNote = null;
+                if (FailureKind(error) == "authentication" && RefreshAgents && Agents.Order.Contains(who) && !Agents.CheckLogin(who))
+                {
+                    var me = who;
+                    var openErr = Installer.Login(me);
+                    question = Agents.NameOf(me) + "의 로그인이 끊겼어요. " + (openErr == null ? "로그인 창을 열었으니 브라우저에서 로그인만 해 주세요. 로그인되면 알아서 이어갑니다." : "로그인 창을 열지 못했어요: " + openErr);
+                    loginBack = () => Agents.CheckLogin(me);
+                    loginNote = Agents.NameOf(me) + " 로그인이 확인돼서 이어서 할게요.";
+                    Log(me, "concern", question, null, taskId);
+                }
                 if (string.IsNullOrWhiteSpace(question)) question = FailureKind(error) == "authentication"
                     ? "로그인·인증 상태 확인이 필요합니다. 아래 오류에 해당하는 서비스에서 로그인한 뒤 알려 주세요. 같은 업무에서 이어갑니다."
                     : "업무를 보존했습니다. 아래 진단·검토에서 남은 정보나 팀원 연결 상태를 확인해 주세요. 답변 후 같은 담당이 이어갑니다.";
-                var answer = AskForHelp(taskId, question, detail + "\n" + FailureAdvice(FailureKind(error)));
+                var answer = AskForHelp(taskId, question, detail + "\n" + FailureAdvice(FailureKind(error)), false, loginBack, loginNote);
                 if (answer == null) break;
                 detail += "\n[사용자 답변]\n" + answer;
                 if (!CrossCheckRecovery)
@@ -396,11 +426,13 @@ namespace AITeam
                 lock (sync) { phase = "working"; foreach (var t in tasks.Where(t => t.Status != "done")) { t.Status = "todo"; t.Resume = true; } }
                 RepairGraph();
                 if (stopRequested) break;
-                Work();
+                MeasureStage("실행", Work);
                 if (stopRequested) break;
                 if (RefreshAgents) GetAgents(true);
                 lock (sync) phase = "review";
-                if (!Review())
+                bool needsRework = false;
+                MeasureStage("검토 전체", () => needsRework = Review());
+                if (!needsRework)
                 {
                     // 검토 중에 받은 추가 지시가 있으면 끝내지 않고 반영 업무를 만든다 (단독 실행이면 실행자가 세션을 이어서)
                     var notes = TakeQueuedNotes();
@@ -414,6 +446,7 @@ namespace AITeam
                                 Detail = NoteBlock(notes), Effort = autoEffort ? "medium" : null, ResumeFrom = soloRun && t1 != null && t1.Owner == owner ? "T1" : null };
                             tasks.Add(nt);
                         }
+                        SaveSnapshot();
                         Log(leader, "assign", "추가로 하신 말을 반영할게요.", notes);
                         continue;
                     }

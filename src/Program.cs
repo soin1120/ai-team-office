@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -445,6 +446,7 @@ namespace AITeam
                 if (path == "/api/leave" && req.HttpMethod == "GET") { SendJson(res, Team.I.LeavesJson()); return; }
                 if (path == "/api/presets" && req.HttpMethod == "GET") { SendJson(res, Presets.All()); return; }
                 if (path == "/api/mcp" && req.HttpMethod == "GET") { SendJson(res, McpSetup.Status()); return; }
+                if (path == "/api/skills" && req.HttpMethod == "GET") { SendJson(res, Skills.ListJson()); return; }
                 if (path == "/migrate")
                 {
                     // 엣지 창의 localStorage를 서버로 보내는 한 번용 페이지
@@ -471,7 +473,7 @@ namespace AITeam
                 {
                     Interlocked.Exchange(ref lastPing, Team.Now());
                     long since; long.TryParse(Q(req, "since"), out since);
-                    SendJson(res, Team.I.State(since)); return;
+                    SendJson(res, Team.I.State(since, Q(req, "board"))); return;
                 }
                 if (req.HttpMethod == "POST")
                 {
@@ -542,6 +544,7 @@ namespace AITeam
                         }
                         Team.I.OpenResults = Json.Str(j, "openResults") != "False";
                         Team.I.Chatter = Json.Str(j, "chatter") == "True";
+                        Team.I.Meeting = Json.Str(j, "meeting") != "False";
                         Team.I.CrossCheckRecovery = Json.Str(j, "crossCheck") == "True";
                         Team.I.Preset = Presets.Get(Json.Str(j, "preset"));
                         var err = Team.I.Start(Json.Str(j, "prompt") ?? "", Json.Str(j, "workdir") ?? "", wanted, Json.Str(j, "leader") ?? "claude", autoFlag, Json.Get(j, "settings"), Json.Str(j, "previous"), Json.Str(j, "mode"), attachmentPaths,
@@ -595,6 +598,32 @@ namespace AITeam
                     if (path == "/api/elevate")
                     {
                         var d = new Dictionary<string, object>(); d["error"] = Team.I.DecideElevation(Json.Str(j, "ok") == "True"); SendJson(res, d); return;
+                    }
+                    if (path.StartsWith("/api/skills/"))
+                    {
+                        // 스킬 보관함: 넣기·만들기·켜고 끄기·빼기 (보관함과 각 CLI의 스킬 폴더만 다룬다)
+                        string err = null; string openMd = null;
+                        try
+                        {
+                            switch (path)
+                            {
+                                case "/api/skills/import": err = Skills.Import(Json.Str(j, "path")); break;
+                                case "/api/skills/create":
+                                    err = Skills.Create(Json.Str(j, "name"), Json.Str(j, "description"));
+                                    if (err == null) openMd = Path.Combine(Skills.Dir, Regex.Replace((Json.Str(j, "name") ?? "").Trim().ToLowerInvariant(), @"[^a-z0-9\-_]+", "-").Trim('-'), "SKILL.md");
+                                    break;
+                                case "/api/skills/toggle": err = Skills.Toggle(Json.Str(j, "name"), Json.Str(j, "agent"), Json.Str(j, "on") == "True"); break;
+                                case "/api/skills/remove": err = Skills.Remove(Json.Str(j, "name")); break;
+                                default: res.StatusCode = 404; res.Close(); return;
+                            }
+                        }
+                        catch (Exception ex) { err = ex.Message; }
+                        if (openMd != null && File.Exists(openMd)) try { Process.Start("notepad.exe", "\"" + openMd + "\""); } catch { }
+                        // toggle·remove·import의 반환은 참고 문구(이름 충돌 등)일 수 있어 목록과 함께 보낸다
+                        var ok = err == null || path == "/api/skills/toggle" || path == "/api/skills/remove" || (path == "/api/skills/import" && !err.StartsWith("⚠") && err.EndsWith("넣었어요."));
+                        var d = Skills.ListJson(ok ? err : null);
+                        if (!ok) d["error"] = err;
+                        SendJson(res, new Dictionary<string, object> { { "skills", d }, { "error", ok ? null : err }, { "report", ok ? err : null } }); return;
                     }
                     if (path == "/api/mcp-install")
                     {

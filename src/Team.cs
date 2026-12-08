@@ -11,12 +11,19 @@ namespace AITeam
     class Ev
     {
         public long Seq; public long Ts; public string Agent; public string Kind; public string Text; public string Detail; public string Task;
+        // 근거 있는 움직임용: 누구에게 한 말인지(팀원 id 또는 "all")와 실제 행동 종류
+        //  말: gather·dismiss(회의 소집·해산), present·assign(분담 설명), agree·question·concern(팀원 의견), answer(팀장 답),
+        //      handoff(결과 넘김), issue·pass(검토 결과 전달), accept·fixed·rebut(지적 수용·수정 완료·반론), ruling(반론 판정)
+        //  도구: read·edit·run·web·tool·plan (CLI 출력의 실제 도구 호출에서만 붙는다)
+        public string To, Act;
         public Dictionary<string, object> ToJson()
         {
             var d = new Dictionary<string, object>();
             d["seq"] = Seq; d["ts"] = Ts; d["agent"] = Agent; d["kind"] = Kind; d["text"] = Text;
             if (Detail != null) d["detail"] = Detail;
             if (Task != null) d["task"] = Task;
+            if (To != null) d["to"] = To;
+            if (Act != null) d["act"] = Act;
             return d;
         }
     }
@@ -33,6 +40,7 @@ namespace AITeam
         public bool Resume; // 멈췄다가 다시 시작하는 업무 (이전 인계 메모를 이어서)
         public bool ReadOnly; // 파일을 만들거나 고치지 않는 조사·확인 업무 (다른 업무와 동시에 진행)
         public string ResumeFrom; // 재작업: 원래 업무 번호. 같은 담당이면 그 세션을 이어서 고친다
+        public string ReviewedBy; // 재작업이면 문제를 지적한 검토자 (지적 → 수용·반론 대화의 상대)
         public long StartTs, EndTs;
 
         public static TaskItem Restore(object o)
@@ -45,7 +53,7 @@ namespace AITeam
             };
             t.Files = Json.Arr(o, "files").Select(Convert.ToString).ToList(); t.Deps = Json.Arr(o, "deps").Select(Convert.ToString).ToList();
             t.Completed = Json.Arr(o, "completed").Select(Convert.ToString).ToList(); t.Remaining = Json.Arr(o, "remaining").Select(Convert.ToString).ToList();
-            t.ReadOnly = Json.Str(o, "readOnly") == "True"; t.ResumeFrom = Json.Str(o, "resumeFrom");
+            t.ReadOnly = Json.Str(o, "readOnly") == "True"; t.ResumeFrom = Json.Str(o, "resumeFrom"); t.ReviewedBy = Json.Str(o, "reviewedBy");
             if (t.Status != "done") { t.Status = "todo"; t.Resume = true; }
             return t;
         }
@@ -58,7 +66,7 @@ namespace AITeam
             d["round"] = Round; d["startTs"] = StartTs; d["endTs"] = EndTs;
             d["why"] = Why; d["effort"] = Effort; d["effortWhy"] = EffortWhy; d["denials"] = Denials; d["attempts"] = Attempts; d["prevOwner"] = PrevOwner;
             d["completed"] = Completed; d["remaining"] = Remaining; d["checkpoint"] = Checkpoint; d["resume"] = Resume;
-            d["recoveryPlan"] = RecoveryPlan; d["readOnly"] = ReadOnly; d["resumeFrom"] = ResumeFrom;
+            d["recoveryPlan"] = RecoveryPlan; d["readOnly"] = ReadOnly; d["resumeFrom"] = ResumeFrom; d["reviewedBy"] = ReviewedBy;
             return d;
         }
     }
@@ -103,6 +111,7 @@ namespace AITeam
         }
         void SaveLeaves()
         {
+            if (!RefreshAgents) return;
             try { File.WriteAllText(LeavePath, Json.Stringify(leaves.ToDictionary(kv => kv.Key, kv => (object)kv.Value.ToJson())), new UTF8Encoding(false)); } catch { }
         }
         static bool Away(Leave l) { return l != null && (l.Kind == "vacation" || l.Kind == "halfday" || l.Kind == "early"); }
@@ -280,7 +289,7 @@ namespace AITeam
 
         public static long Now() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds; }
 
-        public bool Busy { get { lock (sync) return phase == "planning" || phase == "working" || phase == "review" || phase == "approval" || phase == "summary" || phase == "elevation" || phase == "needs_input"; } }
+        public bool Busy { get { lock (sync) return phase == "planning" || phase == "working" || phase == "review" || phase == "approval" || phase == "summary" || phase == "elevation" || phase == "needs_input" || phase == "review_waiting"; } }
 
         // 작업 중 권한이 막힌 업무에 대한 사용자 결정 (허용하면 그 업무를 모든 권한으로 바로 다시 한다)
         public string DecidePermission(string taskId, bool ok)
@@ -393,9 +402,14 @@ namespace AITeam
             catch { return ""; }
         }
 
+        // 감지는 한 번에 하나만: 시작할 때 감지하는 동안 화면이 목록을 물어도 감지를 또 돌리지 않고 끝나기를 기다린다
+        readonly object detectLock = new object();
+        long lastDetect;
         public List<AgentInfo> GetAgents(bool refresh)
         {
-            if (refresh || agents.Count == 0)
+            lock (sync) if (!refresh && agents.Count > 0) return agents.ToList(); // 이미 감지했으면 기다리지 않음
+            lock (detectLock)
+            if ((refresh && Now() - lastDetect > 3000) || agents.Count == 0)
             {
                 var a = Agents.Detect();
                 // 클로드의 로컬 MCP(hwp, powerpoint 등)를 코덱스·제미나이에도 등록해 셋이 같은 도구를 쓰게 한다
@@ -406,21 +420,73 @@ namespace AITeam
                 Usage.SetPaths(cl != null && cl.Ready ? cl.Path : null, gm != null && gm.Ready ? gm.Path : null);
                 if (!usageStarted) { usageStarted = true; Usage.StartRefresher(); }
                 lock (sync) { agents = a; McpReport = rep; }
+                lastDetect = Now();
             }
             lock (sync) return agents.ToList();
         }
 
         AgentInfo Info(string id) { lock (sync) return agents.FirstOrDefault(a => a.Id == id); }
 
-        void Log(string agent, string kind, string text, string detail = null, string task = null)
+        void Log(string agent, string kind, string text, string detail = null, string task = null, string to = null, string act = null)
         {
             lock (sync)
             {
-                var e = new Ev { Seq = ++seq, Ts = Now(), Agent = agent, Kind = kind, Text = Mask(text ?? ""), Detail = Mask(detail), Task = task };
+                if (to != null && to != "all" && (to == agent || !Agents.Order.Contains(to))) to = null;
+                var e = new Ev { Seq = ++seq, Ts = Now(), Agent = agent, Kind = kind, Text = Mask(text ?? ""), Detail = Mask(detail), Task = task, To = to, Act = act ?? ActOf(kind, text) };
                 events.Add(e);
                 if (agent != "system" && kind != "think") current[agent] = text;
                 try { if (logFile != null) { logFile.WriteLine(Json.Stringify(e.ToJson())); logFile.Flush(); } } catch { }
             }
+        }
+
+        // CLI 출력에서 온 실제 도구 호출만 행동으로 바꾼다 (사무실 캐릭터가 어디로 갈지의 근거)
+        static string ActOf(string kind, string text)
+        {
+            var t = text ?? "";
+            switch (kind)
+            {
+                case "file": return "edit";
+                case "cmd": case "cmd-ok": case "cmd-fail": return "run";
+                case "web": return "web";
+                case "tool":
+                    if (t.StartsWith("파일 읽기") || t.StartsWith("파일 찾기") || t.StartsWith("내용 검색")) return "read";
+                    if (t.StartsWith("계획")) return "plan";
+                    if (t.StartsWith("mcp__")) return "web";
+                    return "tool";
+            }
+            return null;
+        }
+
+        // ───── 회의: 실제로 둘 이상이 모여 말을 주고받는 구간만 '회의'로 표시한다 ─────
+        bool meetingActive; string meetingTopic; List<string> meetingAttendees = new List<string>();
+        public bool Meeting = true; // 팀 작업에서 착수 회의(팀원이 자기 업무에 의견을 말하고 팀장이 답함)를 할지
+
+        void OpenMeeting(string topic, List<string> attendees, string line)
+        {
+            lock (sync) { meetingActive = true; meetingTopic = topic; meetingAttendees = attendees.Distinct().ToList(); }
+            Log(leader, "meeting", line, "참석: " + string.Join(", ", attendees.Select(Agents.NameOf).ToArray()), null, "all", "gather");
+        }
+        void CloseMeeting(string line)
+        {
+            bool was; lock (sync) { was = meetingActive; meetingActive = false; }
+            if (was) Log(leader, "meeting", line, null, null, "all", "dismiss");
+        }
+
+        // 업무판 서명: 바뀌지 않았으면 폴링 응답에서 무거운 필드를 빼고 보낸다 (0.8초마다 수십 KB씩 보내던 것 줄이기)
+        static readonly string[] BoardKeys = { "tasks", "issues", "planSummary", "contract", "finalSummary", "finalReport", "finalBrief", "fileChanges", "timings", "helpRequests", "violations" };
+        static string Sig(Dictionary<string, object> d)
+        {
+            var raw = Json.Stringify(BoardKeys.Select(k => d.ContainsKey(k) ? d[k] : null).ToList());
+            unchecked { int h = 17; foreach (var ch in raw) h = h * 31 + ch; return raw.Length.ToString("x") + "-" + ((uint)h).ToString("x"); }
+        }
+
+        public Dictionary<string, object> State(long since, string clientBoard)
+        {
+            var d = State(since);
+            var sig = Sig(d);
+            d["boardSig"] = sig;
+            if (clientBoard != null && clientBoard == sig) foreach (var k in BoardKeys) d.Remove(k);
+            return d;
         }
 
         public Dictionary<string, object> State(long since)
@@ -431,6 +497,10 @@ namespace AITeam
                 var d = new Dictionary<string, object>();
                 d["now"] = Now(); d["runId"] = runId; d["sessionId"] = sessionId; d["phase"] = phase; d["elevation"] = elevation; d["mcp"] = McpSetup.Status(); d["prompt"] = prompt; d["workdir"] = workdir;
                 d["helpRequests"] = helpRequests.Values.ToList();
+                d["timings"] = timings.ToList();
+                d["trackingIncomplete"] = trackingIncomplete;
+                d["fileChangeCount"] = changeEvidence.Count;
+                d["fileChanges"] = changeEvidence.Take(200).Select(x => new { path = x.Key, source = x.Value }).ToList();
                 d["leader"] = leader; d["members"] = members; d["planSummary"] = planSummary; d["contract"] = contract;
                 d["finalSummary"] = finalSummary; d["startTs"] = startTs; d["endTs"] = endTs; d["round"] = round;
                 d["tasks"] = tasks.Select(t => t.ToJson()).ToList();
@@ -451,6 +521,12 @@ namespace AITeam
                     var lastConcern = events.LastOrDefault(e => e.Agent == id && e.Kind == "concern");
                     a["thought"] = lastSay != null ? lastSay.Text : null;
                     a["concern"] = lastConcern != null ? lastConcern.Text : null;
+                    // 지금 실제로 하는 일(최근 도구 호출)과 말을 건 상대 — 근거가 없으면 비워 둔다
+                    var lastTool = events.LastOrDefault(e => e.Agent == id && e.Act != null && e.To == null);
+                    a["activity"] = lastTool != null && Now() - lastTool.Ts < 25000 ? lastTool.Act : null;
+                    var lastTalk = events.LastOrDefault(e => e.Agent == id && e.To != null);
+                    a["talkTo"] = lastTalk != null && Now() - lastTalk.Ts < 12000 ? lastTalk.To : null;
+                    a["inMeeting"] = meetingActive && meetingAttendees.Contains(id);
                     a["role"] = id == leader ? "팀장 (PM)" : null;
                     Leave lv; leaves.TryGetValue(id, out lv);
                     a["leave"] = lv != null ? lv.ToJson() : null;
@@ -464,6 +540,15 @@ namespace AITeam
                     st[id] = a;
                 }
                 d["agentState"] = st;
+                if (meetingActive)
+                {
+                    var m = new Dictionary<string, object>();
+                    m["topic"] = meetingTopic; m["attendees"] = meetingAttendees.ToList();
+                    var talk = events.LastOrDefault(e => e.To != null && meetingAttendees.Contains(e.Agent));
+                    if (talk != null) { m["speaker"] = talk.Agent; m["to"] = talk.To; m["seq"] = talk.Seq; }
+                    d["meeting"] = m;
+                }
+                else d["meeting"] = null;
                 d["guide"] = guideName;
                 d["request"] = request; d["mode"] = runMode; d["needApproval"] = needApproval; d["reviewMode"] = reviewMode;
                 d["issues"] = reviewIssues.ToList(); d["remembered"] = historyBlock.Length > 0 ? historyBlock.Split('●').Length - 1 : 0;
@@ -493,7 +578,8 @@ namespace AITeam
             return null;
         }
 
-        string GuideBlock()
+        // who: 이 프롬프트를 받을 팀원. 그 CLI가 작업 폴더에서 스스로 읽는 안내서(클로드=CLAUDE.md, 코덱스=AGENTS.md)는 다시 붙이지 않는다
+        string GuideBlock(string who = null)
         {
             var s = "";
             // 어느 PC에서나 같은 팀 규칙 + 이 PC 메모 (rules 폴더의 md)
@@ -510,10 +596,20 @@ namespace AITeam
                + "- '권한이 없어서 못 했다', '확인하지 못했다'로 끝내지 마. 막히면 다른 방법(다른 도구·명령·MCP)을 먼저 시도하고, 권한이 꼭 필요하면 그 명령을 그대로 실행해서 막히게 둬. 그러면 프로그램이 사용자에게 권한을 받아 와서 이어서 하게 해 줘.\n"
                + "- 확인할 수 있는 건 직접 확인해: 코드는 실행·테스트, 웹페이지는 크롬을 화면 없이 띄워 스크린샷으로 확인(예: \"" + (Program.ChromePath() ?? "chrome.exe") + "\" --headless=new --screenshot=\"임시폴더\\shot.png\" --window-size=1280,900 \"file:///경로/index.html\" 를 실행한 뒤 이미지를 열어 봐), 문서는 MCP·뷰어로 열어 봐. 사용자 화면에 창을 띄우지는 마.\n"
                + "- 요청 범위 안의 개선은 지금 결과물에 반영해. 요청 범위 밖(이번 작업이 만들지 않은 기존 코드·DB·시스템)은 고치지 말고 보고에 '참고'로만 남겨.\n\n";
-            if (projectGuide.Length > 0) s += "[프로젝트 안내서 — " + guideName + " (반드시 따를 것)]\n" + projectGuide + "\n\n";
+            bool selfReads = (who == "claude" && guideName == "CLAUDE.md") || (who == "codex" && guideName == "AGENTS.md");
+            if (projectGuide.Length > 0 && !selfReads) s += "[프로젝트 안내서 — " + guideName + " (반드시 따를 것)]\n" + projectGuide + "\n\n";
+            else if (projectGuide.Length > 0) s += "[프로젝트 안내서] 작업 폴더의 " + guideName + "를 반드시 따를 것 (이미 자동으로 읽혀 있음)\n\n";
+            s += SkillsBlock(who);
             if (secretGuide.Length > 0)
                 s += "[접속·계정 정보 — " + secretName + " (비밀: 필요한 곳에서 로그인 등에만 쓰고, 파일·문서·인계 메모·답변에 값을 옮겨 적지 마)]\n" + secretGuide + "\n\n";
             return s;
+        }
+
+        // 이 팀원이 쓸 수 있는 스킬 목록 (이름·설명만)
+        string SkillsBlock(string who)
+        {
+            if (who == null) return "";
+            try { return Skills.Block(who, null); } catch { return ""; }
         }
 
         // 끝나면 결과물(웹페이지·문서·프로그램)을 화면에 바로 띄운다
@@ -638,6 +734,7 @@ namespace AITeam
                 }
                 runMode = mode ?? ""; soloRun = runMode == "" || runMode == "solo"; needApproval = approve && !soloRun; reviewMode = review == "thorough" ? "thorough" : "simple";
                 writtenFiles.Clear();
+                RestoreWorkEvidence(null); trackingIncomplete = false; baselineComplete = false; trackingStarted = false;
                 approvalDecision = approvalNote = null; reworkRounds = 0; reviewIssues.Clear(); finalReport = "";
                 reportWho = reportTag = reviewReport = passReport = null; reportRound = 0; agentSessions.Clear(); pendingNotes.Clear(); interrupted.Clear();
                 presetName = Json.Str(Preset, "name"); presetGuide = Json.Str(Preset, "guide") ?? ""; presetModules = Json.Arr(Preset, "modules").Select(Convert.ToString).Where(x => !string.IsNullOrWhiteSpace(x)).ToList(); directEffort = null; handledDirect = false; finalBrief = null; violations.Clear();
@@ -726,8 +823,9 @@ namespace AITeam
         {
             try
             {
-                PrepareTools();
+                MeasureStage("도구 준비", PrepareTools);
                 if (stopRequested) { FinishRun(); return; }
+                if (mode != "reply") MeasureStage("변경 추적 준비", () => StartWorkTracking(false));
                 if (mode == "reply" || mode == "quick") Direct(mode == "reply", null);
                 else if (soloRun) Solo();
                 else
@@ -749,7 +847,8 @@ namespace AITeam
             }
             finally
             {
-                lock (sync) { try { if (logFile != null) logFile.Dispose(); } catch { } logFile = null; }
+                StopWorkTracking();
+                lock (sync) { meetingActive = false; try { if (logFile != null) logFile.Dispose(); } catch { } logFile = null; }
                 try { SaveSnapshot(); } catch (Exception ex) { Log("system", "concern", "진행 기록 저장 위치를 확인해야 합니다.", ex.Message); }
                 lock (sync) finalizing = false;
             }
@@ -787,7 +886,7 @@ namespace AITeam
             p.Append(HistoryPrompt());
             p.AppendLine("[지금 사용자 요청]"); p.AppendLine(prompt); p.AppendLine();
             p.AppendLine("[작업 폴더] " + workdir); p.AppendLine();
-            p.Append(GuideBlock());
+            p.Append(GuideBlock(leader));
             p.AppendLine(replyOnly ? "파일을 바꾸지 말고 사용자에게 보여 줄 답변만 한국어로 써."
                                    : "요청 범위만 고치고, 고친 뒤 결과를 직접 확인해. 마지막 답변에 바꾼 파일과 확인한 내용을 한국어로 짧게 보고해.");
             // 혼자 처리도 결과 품질이 그대로 사용자 답이 되므로 '낮음'으로 떨어뜨리지 않는다 (기본 높음, 최소 보통)
@@ -886,7 +985,8 @@ namespace AITeam
             p.AppendLine("[지금 사용자 요청]"); p.AppendLine(prompt); p.AppendLine();
             if (revision != null) { p.AppendLine("[사용자가 이전 계획에 요청한 수정 — 반영해서 다시 계획]"); p.AppendLine(revision); p.AppendLine(); }
             p.AppendLine("[작업 폴더] " + workdir); p.AppendLine();
-            p.Append(GuideBlock());
+            p.Append(GuideBlock(leader));
+            p.Append(Skills.Block(null, members));
             if (!forceTeam)
             {
                 p.AppendLine("[먼저 규모 판단 — 속도도 품질만큼 중요] 팀을 꾸리면 계획·인계·검토에 몇 분이 더 들어. 그래서 너 혼자 10분 안에 끝낼 수 있는 일은 팀을 꾸리지 마:");
@@ -965,13 +1065,126 @@ namespace AITeam
                 list.Add(new TaskItem { Id = "T1", Owner = leader, Title = "요청 전체 처리", Detail = prompt });
             }
             lock (sync) tasks.AddRange(list);
-            Log(leader, "plan", "자, 일은 " + list.Count + "개로 나눴어요. " + planSummary, contract.Length > 0 ? "팀 공통 약속:\n" + contract : null);
+            SaveSnapshot();
+            Kickoff(revision == null);
+            return null;
+        }
+
+        // ───── 착수 회의 ─────
+        // 담당이 둘 이상이면 회의실에 모여 팀장이 분담을 설명하고, 팀원이 자기 업무에 실제로 의견(동의·질문·우려)을 말하고,
+        // 고칠 점이 나온 경우에만 팀장이 한 번 답하며 업무를 고친다. 담당이 한 명뿐이면 모이지 않는다.
+        void Kickoff(bool discuss)
+        {
+            List<TaskItem> list; lock (sync) list = tasks.ToList();
+            var owners = list.Select(t => t.Owner).Distinct().ToList();
+            var attendees = new List<string> { leader };
+            attendees.AddRange(owners.Where(o => o != leader));
+            bool gather = attendees.Count > 1;
+            if (gather) OpenMeeting("착수 회의", attendees, Pick(new[] { "분담안 나왔어요. 잠깐 회의실로 모여 주세요.", "다들 회의실로 잠깐 모일까요? 일 나눈 거 설명할게요." }));
+            Log(leader, "plan", "자, 일은 " + list.Count + "개로 나눴어요. " + planSummary, contract.Length > 0 ? "팀 공통 약속:\n" + contract : null, null, gather ? "all" : null, "present");
             foreach (var t in list)
                 Log(leader, "assign", Agents.NameOf(t.Owner) + " 씨, " + t.Id + " '" + t.Title + "' 부탁해요." + (string.IsNullOrEmpty(t.Why) ? "" : " (" + t.Why + ")") +
                     (t.Deps.Count > 0 ? " (" + string.Join(", ", t.Deps.ToArray()) + "이 끝나면 시작)" : "") +
-                    (autoEffort && t.Effort != null ? " 강도는 '" + EffortKo(t.Effort) + "'" + (string.IsNullOrEmpty(t.EffortWhy) ? "" : " — " + t.EffortWhy) : ""), t.Detail, t.Id);
+                    (autoEffort && t.Effort != null ? " 강도는 '" + EffortKo(t.Effort) + "'" + (string.IsNullOrEmpty(t.EffortWhy) ? "" : " — " + t.EffortWhy) : ""), t.Detail, t.Id, t.Owner, "assign");
+            if (!gather) return;
+            if (!discuss || !Meeting || stopRequested) { CloseMeeting("그럼 각자 자리에서 시작해 주세요."); return; }
+            var sw = Stopwatch.StartNew();
+
+            // 팀원 발언: 팀원끼리 동시에, 짧게 (도구는 거의 쓰지 않고 2분 안에)
+            var speakers = owners.Where(o => o != leader && !quotaOut.Contains(o)).ToList();
+            var replies = new Dictionary<string, object>();
+            var threads = new List<Thread>();
+            foreach (var who in speakers)
+            {
+                var me = who;
+                var p = new StringBuilder();
+                p.AppendLine("너는 AI 개발팀의 " + Agents.NameOf(me) + "(" + me + ")야. 지금 착수 회의 중이고, 팀장 " + Agents.NameOf(leader) + "이 업무 분담안을 방금 설명했어.");
+                p.AppendLine("파일을 만들거나 고치지 마. 도구는 꼭 필요할 때만 한두 번(예: 담당 파일이 실제로 있는지) 쓰고 바로 답해.");
+                p.AppendLine();
+                p.AppendLine("[사용자 요청]"); p.AppendLine(Trim(prompt, 3000)); p.AppendLine();
+                if (planSummary.Length > 0) p.AppendLine("[팀 계획] " + planSummary);
+                if (contract.Length > 0) { p.AppendLine("[팀 공통 약속]"); p.AppendLine(Trim(contract, 2000)); }
+                p.AppendLine("[전체 분담]");
+                foreach (var x in list) p.AppendLine("- " + x.Id + " " + Agents.NameOf(x.Owner) + "(" + x.Owner + "): " + x.Title + (x.Deps.Count > 0 ? " (선행: " + string.Join(", ", x.Deps.ToArray()) + ")" : "") + (x.Files.Count > 0 ? " — 파일: " + string.Join(", ", x.Files.ToArray()) : ""));
+                p.AppendLine();
+                p.AppendLine("[네 업무]");
+                foreach (var x in list.Where(t => t.Owner == me)) { p.AppendLine("■ " + x.Id + " " + x.Title); p.AppendLine(Trim(x.Detail, 2500)); }
+                p.AppendLine();
+                p.AppendLine("회의에서 네 업무에 대해 한마디 해. 그대로 해도 되면 agree, 지시가 모호하거나 빠진 게 있으면 question, 분담·순서·범위·담당 파일이 잘못됐다고 보면 concern.");
+                p.AppendLine("다른 팀원과 맞출 게 있으면 to에 그 팀원 id를 넣어(없으면 팀장 id). 정말 바꿔야 할 때만 change에 무엇을 어떻게 바꿀지 구체적으로 써(없으면 빈 문자열).");
+                p.AppendLine("say는 회의에서 동료에게 하는 말투로 한두 문장. " + Persona(me));
+                p.AppendLine("[답변 형식] 다른 말 없이 JSON 하나만: {\"stance\":\"agree|question|concern\",\"to\":\"" + leader + "\",\"say\":\"...\",\"change\":\"\"}");
+                var prm = p.ToString();
+                var th = new Thread(() =>
+                {
+                    Tuple<string, string, string> r;
+                    try { r = RunAgentOnce(me, prm, true, "회의", "low", null, 150000); } catch (Exception ex) { r = Tuple.Create<string, string, string>(null, ex.Message, null); }
+                    lock (replies) replies[me] = r.Item2 == null ? Json.Extract(r.Item1) : null;
+                }) { IsBackground = true };
+                threads.Add(th); th.Start();
+            }
+            foreach (var th in threads) th.Join();
+            if (stopRequested) { CloseMeeting("회의는 여기까지 할게요."); return; }
+
+            var changes = new List<string>();
+            foreach (var who in speakers)
+            {
+                object j; lock (replies) replies.TryGetValue(who, out j);
+                if (j == null) { Log("system", "meeting", Agents.NameOf(who) + "의 회의 의견을 받지 못했어요. 분담안대로 진행해요."); continue; }
+                var stance = (Json.Str(j, "stance") ?? "agree").ToLowerInvariant();
+                if (stance != "question" && stance != "concern") stance = "agree";
+                var to = (Json.Str(j, "to") ?? leader).ToLowerInvariant();
+                if (!members.Contains(to) || to == who) to = leader;
+                var say = (Json.Str(j, "say") ?? "").Trim();
+                if (say.Length == 0) say = stance == "agree" ? "네, 제 몫은 이대로 진행할게요." : "확인할 게 하나 있어요.";
+                var change = (Json.Str(j, "change") ?? "").Trim();
+                Log(who, "say", say, change.Length > 0 ? "제안: " + change : null, "회의", to, stance);
+                if (stance != "agree" && change.Length > 0) changes.Add(who + "(" + Agents.NameOf(who) + "): " + say + " / 제안: " + change);
+            }
+
+            if (changes.Count == 0)
+            {
+                Log(leader, "say", Pick(new[] { "좋아요, 다들 이견 없으니 이대로 갑시다.", "오케이, 그럼 바로 시작해요." }), null, "회의", "all", "answer");
+                RecordTiming("착수 회의", "팀원 의견 " + speakers.Count + "명, 변경 없음", sw, false);
+                CloseMeeting("각자 자리로 가서 시작해 주세요!");
+                return;
+            }
+
+            // 팀장 답: 타당한 제안만 받아들이고 업무를 고친다 (한 번만)
+            var q = new StringBuilder();
+            q.AppendLine("너는 AI 개발팀의 팀장 " + Agents.NameOf(leader) + "이야. 착수 회의에서 팀원들이 분담안에 의견을 냈어. 파일은 고치지 마. 빨리 결정해.");
+            q.AppendLine("[사용자 요청]"); q.AppendLine(Trim(prompt, 3000)); q.AppendLine();
+            q.AppendLine("[현재 분담]");
+            foreach (var x in list) { q.AppendLine("■ " + x.Id + " owner=" + x.Owner + " " + x.Title + (x.Files.Count > 0 ? " — 파일: " + string.Join(", ", x.Files.ToArray()) : "")); q.AppendLine(Trim(x.Detail, 1200)); }
+            q.AppendLine(); q.AppendLine("[팀원 의견]"); foreach (var c in changes) q.AppendLine("- " + c);
+            q.AppendLine();
+            q.AppendLine("타당한 의견만 반영해. 업무를 고칠 때는 그 업무 id로 owner(" + string.Join("|", members.ToArray()) + ")·title을 바꾸거나 detail_add에 덧붙일 지시를 써. 받아들이지 않으면 reply에 이유를 짧게.");
+            q.AppendLine("[답변 형식] 다른 말 없이 JSON 하나만: {\"reply\":\"팀원에게 하는 한두 문장\",\"to\":\"의견 낸 팀원 id 또는 all\",\"updates\":[{\"id\":\"T1\",\"owner\":\"\",\"title\":\"\",\"detail_add\":\"\"}],\"contract_add\":\"\"}");
+            Tuple<string, string, string> lr;
+            try { lr = RunAgentOnce(leader, q.ToString(), true, "회의", "low", null, 150000); } catch (Exception ex) { lr = Tuple.Create<string, string, string>(null, ex.Message, null); }
+            var lj = lr.Item2 == null ? Json.Extract(lr.Item1) : null;
+            int changed = 0;
+            foreach (var u in Json.Arr(lj, "updates"))
+            {
+                var id = Json.Str(u, "id"); if (id == null) continue;
+                lock (sync)
+                {
+                    var t = tasks.FirstOrDefault(x => x.Id == id && x.Status == "todo"); if (t == null) continue;
+                    var ow = (Json.Str(u, "owner") ?? "").ToLowerInvariant();
+                    if (ow.Length > 0 && members.Contains(ow) && ow != t.Owner) { var np = PickOwner(ow); if (np != t.Owner) { t.Owner = np; changed++; } }
+                    var ti = Json.Str(u, "title"); if (!string.IsNullOrWhiteSpace(ti) && ti.Trim() != t.Title) { t.Title = ti.Trim(); changed++; }
+                    var add = Json.Str(u, "detail_add"); if (!string.IsNullOrWhiteSpace(add)) { t.Detail += "\n■ 회의에서 정한 것: " + add.Trim(); changed++; }
+                }
+            }
+            var cadd = Json.Str(lj, "contract_add");
+            if (!string.IsNullOrWhiteSpace(cadd)) { lock (sync) contract = (contract.Length > 0 ? contract + "\n" : "") + "회의 결정: " + cadd.Trim(); changed++; }
+            var rto = (Json.Str(lj, "to") ?? "all").ToLowerInvariant(); if (rto != "all" && !members.Contains(rto)) rto = "all";
+            var reply = Json.Str(lj, "reply");
+            if (string.IsNullOrWhiteSpace(reply)) reply = "의견 고마워요. 분담은 그대로 가고, 말씀하신 부분은 각자 주의해서 봐 주세요.";
+            Log(leader, "say", reply.Trim(), changed > 0 ? "회의 결과로 업무·약속 " + changed + "곳을 고쳤어요." : null, "회의", rto, "answer");
+            RecordTiming("착수 회의", "팀원 의견 " + speakers.Count + "명, 고친 곳 " + changed, sw, false);
             SaveSnapshot();
-            return null;
+            CloseMeeting(changed > 0 ? "말씀하신 대로 고쳐 뒀어요. 자리로 가서 시작합시다." : "그럼 각자 자리에서 시작해 주세요.");
         }
 
         string directEffort;
@@ -1086,12 +1299,14 @@ namespace AITeam
             lock (sync) all = tasks.ToList();
             var deps = all.Where(x => t.Deps.Contains(x.Id)).ToList();
             foreach (var d in deps)
-                Log("system", "handoff", Agents.NameOf(d.Owner) + " → " + Agents.NameOf(t.Owner) + " · " + d.Id + " 결과를 넘겨받아 " + t.Id + "에 반영해요", d.Handoff, t.Id);
+                Log(d.Owner != t.Owner ? d.Owner : "system", "handoff", Agents.NameOf(d.Owner) + " → " + Agents.NameOf(t.Owner) + " · " + d.Id + " 결과를 넘겨받아 " + t.Id + "에 반영해요", d.Handoff, t.Id, d.Owner != t.Owner ? t.Owner : null, d.Owner != t.Owner ? "handoff" : null);
+            if (t.ReviewedBy != null && t.Attempts == 0 && !t.Resume)
+                Log(t.Owner, "say", Pick(new[] { "네, 지적하신 거 확인해 볼게요.", "아 그 부분요? 직접 확인하고 맞으면 고칠게요.", "알려 주셔서 고마워요. 확인해 볼게요." }), null, t.Id, t.ReviewedBy, "accept");
             Log(t.Owner, "start", Pick(new[] { "넵! ", "알겠어요. ", "좋아요, " }) + t.Id + " '" + t.Title + "' 시작할게요." + (t.PrevOwner != null ? " (" + Agents.NameOf(t.PrevOwner) + "에게서 넘겨받음)" : ""), t.Detail, t.Id);
             string prevMemo = t.PrevOwner != null || t.Resume ? (t.Handoff ?? "") + "\n" + t.Checkpoint + "\n이전 오류: " + t.Error + "\n완료한 단계: " + string.Join(" / ", t.Completed) + "\n남은 단계: " + string.Join(" / ", t.Remaining) : null;
             t.Resume = false;
             // 재작업을 원래 담당이 맡으면 원래 업무의 세션을 이어서 (지시서·규칙·자료를 다시 보내고 읽지 않게)
-            string resumeSid = t.ResumeFrom != null && prevMemo == null ? SessionOf(t.Owner, t.ResumeFrom) : null;
+            string resumeSid = SessionOf(t.Owner, t.Id) ?? (t.ResumeFrom != null ? SessionOf(t.Owner, t.ResumeFrom) : null);
             while (true)
             {
             var a = Info(t.Owner);
@@ -1104,14 +1319,14 @@ namespace AITeam
                 p.Append(HistoryPrompt());
                 p.AppendLine("[사용자 요청]"); p.AppendLine(prompt); p.AppendLine();
                 p.AppendLine("[작업 폴더] " + workdir); p.AppendLine();
-                p.Append(GuideBlock());
+                p.Append(GuideBlock(t.Owner));
             }
             else
             {
             p.AppendLine("너는 AI 개발팀의 " + a.Name + "(" + t.Owner + ")야. 팀원들이 같은 폴더에서 동시에 일하고 있어.");
             p.AppendLine();
             p.AppendLine("[전체 목표(사용자 요청)]"); p.AppendLine(prompt); p.AppendLine();
-            p.Append(GuideBlock());
+            p.Append(GuideBlock(t.Owner));
             if (planSummary.Length > 0) { p.AppendLine("[팀 계획] " + planSummary); p.AppendLine(); }
             if (contract.Length > 0) { p.AppendLine("[팀 공통 약속 — 반드시 지켜]"); p.AppendLine(contract); p.AppendLine(); }
             p.AppendLine("[전체 업무 분담]");
@@ -1159,6 +1374,7 @@ namespace AITeam
                 : (t.Title == "추가 지시 반영" ? "[사용자 추가 지시 — 아까 네가 한 " : "[검토에서 돌아온 지적 — 아까 네가 한 ") + t.ResumeFrom + " 작업을 이어서 고쳐. 이 업무 번호는 " + t.Id + "]\n" + t.Detail
                   + (t.Files.Count > 0 ? "\n담당 파일: " + string.Join(", ", t.Files.ToArray()) : "")
                   + "\n끝나면 마지막 답변으로 한국어 '인계 메모'를 5~10줄 써: 고친 위치와 확인 결과(또는 반론과 근거).";
+            if (resumeSid != null && prevMemo != null) resumeText += "\n[중단 전 진행 상태]\n" + Trim(prevMemo, 4000);
             var r = RunAgent(t.Owner, p.ToString(), runMode == "reply", t.Id, t.Effort, den, resumeSid, resumeText);
             resumeSid = null; // 두 번째 시도부터는 RunAgent가 알아서 이어 쓴다
             lock (sync)
@@ -1238,6 +1454,13 @@ namespace AITeam
                 else t.Status = "done";
             }
             break;
+            }
+            if (t.Status == "done" && t.ReviewedBy != null)
+            {
+                // 재작업 결과를 지적한 검토자에게 직접 알린다: 인계 메모에 반론이 있으면 반론, 아니면 수정 완료
+                var rebut = (t.Handoff ?? "").Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.StartsWith("반론"));
+                if (rebut != null) Log(t.Owner, "say", Short(rebut, 200), t.Handoff, t.Id, t.ReviewedBy, "rebut");
+                else Log(t.Owner, "say", Pick(new[] { "말씀하신 부분 고쳤어요. 한번 봐 주세요.", "지적하신 거 반영했어요." }), null, t.Id, t.ReviewedBy, "fixed");
             }
             if (t.Status == "done") Log(t.Owner, "done", t.Id + Pick(new[] { " 끝냈어요! 메모 남겨 뒀어요.", " 마무리했어요. 다음 분 보시라고 메모 붙여 놨어요.", " 완료! 인계 메모 확인해 주세요." }), t.Handoff + (t.Usage != null ? "\n\n사용량: " + t.Usage : ""), t.Id);
             else if (t.Status == "failed") Log(t.Owner, "error", t.Id + " 업무를 완료하지 못했습니다.", t.Error, t.Id);
@@ -1330,6 +1553,7 @@ namespace AITeam
                     }
                     reviewIssues.Clear(); reviewIssues.AddRange(Json.Arr(b, "issues"));
                     writtenFiles.Clear(); foreach (var f in Json.Arr(b, "writtenFiles")) writtenFiles.Add(Convert.ToString(f));
+                    RestoreWorkEvidence(b); trackingStarted = false;
                     OpenResults = Json.Str(b, "openResults") != "False"; Chatter = Json.Str(b, "chatter") == "True"; CrossCheckRecovery = Json.Str(b, "crossCheck") == "True";
                     Preset = Json.Get(b, "preset"); presetName = Json.Str(Preset, "name"); presetGuide = Json.Str(Preset, "guide") ?? ""; presetModules = Json.Arr(Preset, "modules").Select(Convert.ToString).ToList();
                     events.Clear(); seq = 0;
@@ -1353,7 +1577,8 @@ namespace AITeam
                 {
                     try
                     {
-                        foreach (var q in Json.Arr(b, "helpRequests"))
+                        if (runMode != "reply") StartWorkTracking(true);
+                        foreach (var q in Json.Arr(b, "helpRequests").Where(x => Json.Str(x, "category") != "review"))
                             if (AskForHelp(Json.Str(q, "taskId"), Json.Str(q, "question"), Json.Str(q, "detail")) == null) break;
                         PrepareTools();
                         if (tasks.Count == 0 && !stopRequested) Plan(true, "중단된 계획을 복원합니다.");
@@ -1361,7 +1586,7 @@ namespace AITeam
                         FinishRun();
                     }
                     catch (Exception ex) { RecoverUnexpected(ex); }
-                    finally { lock (sync) { try { if (logFile != null) logFile.Dispose(); } catch { } logFile = null; } try { SaveSnapshot(); } catch (Exception ex) { Log("system", "concern", "진행 기록 저장 위치를 확인해야 합니다.", ex.Message); } lock (sync) finalizing = false; }
+                    finally { StopWorkTracking(); lock (sync) { try { if (logFile != null) logFile.Dispose(); } catch { } logFile = null; } try { SaveSnapshot(); } catch (Exception ex) { Log("system", "concern", "진행 기록 저장 위치를 확인해야 합니다.", ex.Message); } lock (sync) finalizing = false; }
                 }) { IsBackground = true }.Start();
                 return null;
             }
@@ -1392,7 +1617,17 @@ namespace AITeam
         }
 
         string soloReviewEffort = "medium";
-        internal static string NormalizeReviewEffort(string value) { return value == "low" || value == "high" ? value : "medium"; }
+        internal static string NormalizeReviewEffort(string value) { return value == "low" || value == "high" || value == "auto" ? value : "medium"; }
+
+        // '자동' 검토 강도: 결과물이 작으면(파일 2개 이하·합계 40KB 이하) 낮음, 아니면 보통.
+        //  실제 기록에서 todo.html 하나를 보통 강도로 검토하는 데 171초가 걸려 전체 시간의 40%를 차지했다
+        string ReviewEffortFor(List<string> produced)
+        {
+            if (soloReviewEffort != "auto") return soloReviewEffort;
+            long bytes = 0;
+            foreach (var f in produced) try { var full = Path.IsPathRooted(f) ? f : Path.Combine(workdir, f); if (File.Exists(full)) bytes += new FileInfo(full).Length; } catch { }
+            return produced.Count <= 2 && bytes <= 40 * 1024 ? "low" : "medium";
+        }
         internal const string ProgramFolderWarning = "프로그램 폴더에는 작업을 맡길 수 없어요. 다른 작업 폴더를 골라 주세요.";
         internal static bool IsProgramFolder(string dir)
         {
@@ -1424,14 +1659,13 @@ namespace AITeam
             var avail = members.Where(m => !quotaOut.Contains(m)).ToList(); if (avail.Count == 0) avail = members.ToList();
             // 명령(스크립트·빌드)으로 만든 파일은 도구 기록에 안 잡히므로 작업 폴더에서 이번 작업 중 바뀐 파일을 찾아 함께 본다
             //  (팀 작업은 업무별 담당 파일이 정해져 있어 사용자가 따로 고친 파일까지 섞이지 않게 단독 실행에서만)
-            if (soloRun) foreach (var f in ChangedSince(workdir, startTs)) lock (sync) writtenFiles.Add(f);
+            CollectWorkEvidence(all);
             if (soloRun)
             {
                 // 단독 실행: 파일을 만들거나 고쳤을 때만, 실행자와 다른 모델 한 명이 교차 검토 (답변만 한 일은 AI 검토 생략)
-                bool wrote; lock (sync) wrote = writtenFiles.Count > 0;
-                var owner = all.Where(x => x.Id == "T1").Select(x => x.Owner).FirstOrDefault() ?? leader;
-                var rv = SoloReviewer(owner);
-                if (wrote && rv != null) reviewers.Add(new[] { rv, "-1" });
+                var wrote = ProducedFiles().Count > 0;
+                var rv = IndependentReviewer();
+                if (wrote && (rv != null || members.Count > 1)) reviewers.Add(new[] { rv, "-1" });
                 else if (round == 1) Log("system", "review", !wrote ? "파일을 바꾸지 않은 답변이라 AI 검토는 생략하고 자동 점검만 해요." : "검토를 맡을 다른 AI가 없어 자동 점검만 해요.", null, "검토");
             }
             else if (reviewMode == "thorough" && avail.Count > 1)
@@ -1469,50 +1703,27 @@ namespace AITeam
             for (int k = 0; k < reviewers.Count; k++)
             {
                 var who = reviewers[k][0]; var focus = int.Parse(reviewers[k][1]); var idx = k;
-                Log(who, "review", focus < 0 ? "만든 결과를 요청과 대조하면서 빠진 것과 문제가 없는지 살펴볼게요."
+                object savedReview;
+                lock (sync) reviewAnswers.TryGetValue(reviewers[k][1], out savedReview);
+                // 단독 실행: 실행자가 결과를 검토자에게 실제로 넘긴다 (검토자가 다른 AI일 때만)
+                var execOwner = soloRun ? all.Where(t => t.Status == "done").Select(t => t.Owner).FirstOrDefault() : null;
+                if (k == 0 && round == 1 && execOwner != null && who != null && who != execOwner)
+                    Log(execOwner, "handoff", Agents.NameOf(execOwner) + " → " + Agents.NameOf(who) + " · 다 했어요. 결과 검토 부탁해요.", null, "검토", who, "handoff");
+                Log(who ?? "system", "review", focus < 0 ? "만든 결과를 요청과 대조하면서 빠진 것과 문제가 없는지 살펴볼게요."
                                               : "'" + ReviewFocus[focus][0] + "' 관점에서 결과를 점검할게요.", null, "검토");
                 var prompt2 = ReviewPrompt(all, focus);
                 // 재검토는 같은 검토자의 지난 세션을 이어서, 재작업 결과만 보낸다 (결과물을 처음부터 다시 읽지 않음)
                 var tag = "검토" + (focus < 0 ? "" : "-" + (focus + 1));
-                var rsid = round > 1 ? SessionOf(who, tag) : null;
+                var rsid = who != null ? SessionOf(who, tag) : null;
                 var rtext = rsid != null ? ReReviewText(all, focus) : null;
                 var th = new Thread(() =>
                 {
                     try
                     {
-                    var effort = soloRun ? soloReviewEffort : focus >= 0 ? ReviewFocus[focus][3] : "medium";
-                    var r = RunAgent(who, prompt2, true, tag, effort, null, rsid, rtext);
-                    if (r.Item2 != null && IsQuota(r.Item2, who) && !stopRequested)
-                    {
-                        // 검토자가 바닥나면 우선순위 다음 팀원이 대신 검토
-                        MarkQuota(who, r.Item2);
-                        if (who == leader) SwitchLeader("의 사용량이 바닥나서");
-                        string sub; lock (sync) sub = Fallback(who);
-                        if (sub != null)
-                        {
-                            Log(sub, "assign", Agents.NameOf(who) + " 대신 제가 이 검토를 맡을게요.", null, "검토");
-                            who = sub;
-                            r = RunAgent(who, prompt2, true, tag, effort);
-                        }
-                    }
-                    else if (r.Item2 != null && Json.Extract(r.Item1) == null && !stopRequested)
-                    {
-                        // 검토 자체가 실패하면(옵션 오류 등) "문제 없음"으로 넘기지 않고 다른 팀원이 대신 검토
-                        string sub; lock (sync) sub = Fallback(who);
-                        if (sub != null)
-                        {
-                            Log(sub, "assign", Agents.NameOf(who) + " 씨 검토가 막혀서 제가 대신 볼게요.", r.Item2, "검토");
-                            who = sub;
-                            r = RunAgent(who, prompt2, true, tag, effort);
-                        }
-                    }
-                    if (r.Item2 == null && Json.Str(Json.Extract(r.Item1), "verified") == "False" && !stopRequested)
-                    {
-                        const string retry = "지난 검토에서 확인하지 못한 항목만 대체 방법으로 직접 확인해. 산출물은 수정하지 마. 기존 지적을 포함한 최종 검토 JSON을 반환해.";
-                        Log(who, "review", "확인하지 못한 항목을 같은 검토자가 한 번 더 확인해요.", null, tag);
-                        r = RunAgent(who, prompt2 + "\n" + retry, true, tag, effort, null, SessionOf(who, tag), retry, singleAttempt: true);
-                    }
-                    lock (results) results[idx] = new object[] { who, focus, Json.Extract(r.Item1), r.Item1, r.Item2 };
+                    var effort = soloRun ? ReviewEffortFor(ProducedFiles()) : focus >= 0 ? ReviewFocus[focus][3] : "medium";
+                    var r = ReviewWithEvidence(who, focus, prompt2, tag, effort, rsid, rtext, savedReview);
+                    lock (results) results[idx] = r;
+
                     }
                     catch (Exception ex) { lock (results) results[idx] = new object[] { who, focus, null, "", ex.Message }; }
                 }) { IsBackground = true };
@@ -1532,6 +1743,7 @@ namespace AITeam
             }
             if (stopRequested) return false;
 
+            lock (sync) reviewAnswers.Clear();
             var issues = new List<Dictionary<string, object>>();
             var produced = ProducedFiles();
             var seenIssues = new HashSet<string>();
@@ -1549,8 +1761,9 @@ namespace AITeam
                 {
                     var verdict = Json.Str(rl, "verdict") ?? "";
                     var accepted = verdict.Contains("인정");
+                    var rlOwner = all.Where(t => t.Id == Json.Str(rl, "task")).Select(t => t.Owner).FirstOrDefault();
                     Log(who, "debate", "⚖ " + (Json.Str(rl, "task") ?? "") + " 반론 「" + Short(Json.Str(rl, "point"), 70) + "」 → " + (accepted ? "인정했어요(지적 철회)" : "유지할게요") + ". 근거: " + Short(Json.Str(rl, "reason"), 140),
-                        Json.Str(rl, "reason"), "검토");
+                        Json.Str(rl, "reason"), "검토", rlOwner, "ruling");
                 }
                 if (sum == null) sum = Trim(raw, 1500) ?? (string)arr[4] ?? "";
                 summaries.Add((focus < 0 ? "" : "[" + label + " — " + Agents.NameOf(who) + "] ") + sum);
@@ -1592,18 +1805,30 @@ namespace AITeam
                 }
                 issues.AddRange(found);
                 var c = found.Count(x => (string)x["severity"] == "CRITICAL"); var m = found.Count(x => (string)x["severity"] == "MAJOR"); var mi = found.Count - c - m;
+                // 검토 결과를 실제 담당에게 말한다 (담당이 한 명일 때만 상대가 분명하다)
+                var reviewedOwners = all.Where(t => t.Status == "done").Select(t => t.Owner).Distinct().ToList();
+                var resultTo = reviewedOwners.Count == 1 && reviewedOwners[0] != who ? reviewedOwners[0] : null;
                 Log(who, "review", (found.Count == 0 ? "점검해 보니 고칠 문제는 없었어요. " : "점검 결과 CRITICAL " + c + " · MAJOR " + m + " · MINOR " + mi + "건을 찾았어요. ") + Short(sum, 200),
-                    found.Count == 0 ? sum : sum + "\n\n" + string.Join("\n", found.Select(x => "- [" + x["severity"] + "] " + (x["file"] ?? "") + " " + x["problem"] + " → " + x["fix"]).ToArray()), "검토");
+                    found.Count == 0 ? sum : sum + "\n\n" + string.Join("\n", found.Select(x => "- [" + x["severity"] + "] " + (x["file"] ?? "") + " " + x["problem"] + " → " + x["fix"]).ToArray()), "검토",
+                    resultTo, resultTo == null ? null : (c + m > 0 ? "issue" : "pass"));
             }
             // 자동 점검: 판단 없는 사실 확인은 AI 없이 프로그램이 직접 (토큰 0)
-            List<string> written; lock (sync) written = writtenFiles.ToList();
+            var written = ProducedFiles();
+            HashSet<string> observedOnly;
+            lock (sync) observedOnly = new HashSet<string>(changeEvidence.Where(p => p.Value != "도구 기록" && p.Value != "업무에 지정된 파일").Select(p => p.Key), StringComparer.OrdinalIgnoreCase);
             List<Dictionary<string, object>> autoFound;
-            try { autoFound = AutoCheck(workdir, written, all, startTs); }
+            try { autoFound = AutoCheck(workdir, written, all, startTs, initialEncoding); }
             catch (Exception ex) { autoFound = new List<Dictionary<string, object>>(); Log("system", "concern", "자동 점검을 끝내지 못했어요. AI 검토 결과로만 판단할게요.", ex.Message, "검토"); }
             var autoAdded = new List<Dictionary<string, object>>();
             foreach (var d in autoFound)
             {
                 d["round"] = round;
+                var checkedPath = PathKey(workdir, Json.Str(d, "file"));
+                if (d["task"] == null && checkedPath != null && observedOnly.Contains(checkedPath))
+                {
+                    d["severity"] = "MINOR";
+                    d["problem"] = "[작성자 미확인 변경 — 참고] " + d["problem"];
+                }
                 var key = ((string)d["task"] ?? "") + "|" + Path.GetFileName((string)d["file"] ?? "") + "|" + new string(((string)d["problem"]).Where(char.IsLetterOrDigit).Take(24).ToArray());
                 if (seenIssues.Add(key)) autoAdded.Add(d);
             }
@@ -1666,6 +1891,7 @@ namespace AITeam
                                               ?? all.FirstOrDefault(s => x["file"] != null && s.Files.Any(f => SameFile(f, (string)x["file"])))
                                               ?? (soloRun ? all.FirstOrDefault(s => s.Id == "T1") : null)).ToList(); // 단독 실행의 지적은 모두 T1의 것
                 if (srcs.All(s => s != null) && srcs.Select(s => s.Id).Distinct().Count() == 1 && srcs[0].Owner == kv.Key) t.ResumeFrom = srcs[0].Id;
+                t.ReviewedBy = kv.Value.Select(x => x["reviewer"] as string).Where(x => x != null && x != kv.Key).GroupBy(x => x).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
                 // 같은 파일을 고치는 재작업이 있으면 동시에 하지 않고 순서대로
                 foreach (var prev in follow)
                     if (t.Files.Count == 0 || prev.Files.Count == 0 || prev.Files.Any(f => t.Files.Any(g => SameFile(f, g)))) { t.Deps.Add(prev.Id); break; }
@@ -1673,7 +1899,11 @@ namespace AITeam
             }
             lock (sync) tasks.AddRange(follow);
             foreach (var t in follow)
-                Log(leader, "assign", "검토에서 나온 문제를 " + Agents.NameOf(t.Owner) + "에게 다시 맡겼어요: " + t.Id + " " + t.Title, t.Detail, t.Id);
+            {
+                // 팀 작업: 지적한 검토자가 담당에게 직접 전달한다 (단독은 위 검토 결과가 곧 전달)
+                if (!soloRun && t.ReviewedBy != null) Log(t.ReviewedBy, "say", Agents.NameOf(t.Owner) + " 씨, 검토하다 고칠 게 나왔어요. " + t.Id + "로 정리해 뒀어요.", t.Detail, t.Id, t.Owner, "issue");
+                Log(leader, "assign", "검토에서 나온 문제를 " + Agents.NameOf(t.Owner) + "에게 다시 맡겼어요: " + t.Id + " " + t.Title, t.Detail, t.Id, leader != t.Owner ? t.Owner : null, leader != t.Owner ? "assign" : null);
+            }
             return true;
         }
 
@@ -1682,7 +1912,7 @@ namespace AITeam
         {
             lock (sync)
             {
-                var list = writtenFiles.ToList();
+                var list = writtenFiles.Concat(changeEvidence.Keys.Where(File.Exists)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 foreach (var t in tasks) foreach (var f in t.Files) if (!string.IsNullOrWhiteSpace(f)) list.Add(f);
                 return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             }
@@ -1716,6 +1946,8 @@ namespace AITeam
             p.Append(GuideBlock());
             var produced = ProducedFiles();
             p.AppendLine("[검토 범위 — 이번 작업의 결과물] " + (produced.Count > 0 ? string.Join(", ", produced.Take(40).ToArray()) : "(업무 결과 참고)"));
+            p.AppendLine("파일 변경 감지는 작성자를 식별하지 못하므로 요청·실행 기록과 대조해 이번 결과물인지 먼저 확인해.");
+            if (trackingIncomplete) p.AppendLine("파일 추적이 일부 제한됐으니 인계 메모와 명시된 출력 위치에서 누락된 결과물이 없는지 확인해.");
             p.AppendLine("이 결과물이 사용자 요청을 얼마나 잘 충족하는지(정확성·완성도·내용의 질)를 봐. 이번 작업이 만들지 않은 기존 코드·DB·시스템의 문제는 고칠 대상이 아니니 issues에 넣지 말고 summary에 '참고'로 한 줄만 적어.");
             p.AppendLine();
             p.AppendLine("[업무 결과]");
@@ -1901,7 +2133,7 @@ namespace AITeam
         readonly HashSet<string> cliUpdated = new HashSet<string>();
         Tuple<string, string, string> RunAgentWithUpdate(string id, string text, bool readOnly, string taskId, string effortOverride = null, List<string> denialsOut = null, string resume = null)
         {
-            var r = RunAgentOnce(id, text, readOnly, taskId, effortOverride, denialsOut, 0, resume);
+            var r = TimedAgentOnce(id, text, readOnly, taskId, effortOverride, denialsOut, resume, resume == null ? "새 호출" : "이전 세션 이어 쓰기");
             var err = (r.Item2 ?? "") + " " + (r.Item1 ?? "");
             bool tooOld = System.Text.RegularExpressions.Regex.IsMatch(err, @"does not support this model|or newer is required|claude update|please upgrade|update the cli", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (r.Item2 != null && tooOld && !stopRequested)
@@ -1916,7 +2148,7 @@ namespace AITeam
                     if (cmd != null) up = Agents.RunQuick(info.Path, cmd, 300000);
                     else up = Agents.RunQuick("cmd.exe", "/c npm install -g @openai/codex@latest", 300000);
                     Log(id, "memory", "업데이트를 마쳤어요. 이어서 할게요.", up != null ? Short(up.Item2, 400) : null, taskId);
-                    r = RunAgentOnce(id, text, readOnly, taskId, effortOverride, denialsOut, 0, resume);
+                    r = TimedAgentOnce(id, text, readOnly, taskId, effortOverride, denialsOut, resume, "CLI 업데이트 이후 재실행");
                 }
             }
             return r;
@@ -2033,6 +2265,7 @@ namespace AITeam
                     try { if (!p.HasExited) { Interlocked.Exchange(ref timedOut, 1); Agents.Kill(p); } } catch { }
                 }, null, timeoutMs, Timeout.Infinite);
                 p.BeginErrorReadLine();
+                if (sid != null && KeepsSession(taskId)) RememberSession(id, taskId, sid);
                 pkey += p.Id; lock (sync) procs[pkey] = p;
                 if (built.Item2)
                 {
@@ -2050,11 +2283,12 @@ namespace AITeam
                     {
                         var sev = Json.Parse(line);
                         sid = Json.Str(sev, "thread_id") ?? Json.Str(sev, "conversation_id") ?? Json.Str(sev, "session_id");
+                        if (sid != null && KeepsSession(taskId)) RememberSession(id, taskId, sid);
                     }
                     try { parser.Line(line); } catch (Exception ex) { Log(id, "info", "출력 해석 오류: " + ex.Message, line, taskId); }
                 }
                 p.WaitForExit();
-                lock (sync) { procs.Remove(pkey); if (sid != null && KeepsSession(taskId)) agentSessions[id + "|" + taskId] = sid; }
+                lock (sync) procs.Remove(pkey);
                 Usage.AddTokens(id, parser.InTok, parser.OutTok);
                 if (parser.Denials.Count > 0)
                 {
@@ -2069,7 +2303,11 @@ namespace AITeam
                     error = "종료 코드 " + p.ExitCode + (e2.Length > 0 ? ": " + Tail(e2, 600) : "");
                 }
                 if (error != null && error.IndexOf("authentication", StringComparison.OrdinalIgnoreCase) >= 0)
-                    error += "\n→ 터미널에서 '" + info.Login + "' 로 로그인한 뒤 다시 시도해 주세요.";
+                {
+                    // 이 AI의 로그인이 실제로 끊겼으면 로그인 창을 바로 연다 (명령을 따로 입력할 필요 없음, 로그인되면 창은 저절로 닫힘)
+                    if (RefreshAgents && Agents.Order.Contains(id) && !Agents.CheckLogin(id))
+                        error += Installer.Login(id) == null ? "\n→ 로그인 창을 열었어요. 브라우저에서 로그인만 하면 돼요." : "\n→ 설정의 '로그인하기' 버튼으로 로그인해 주세요.";
+                }
                 return Tuple.Create(parser.FinalText, error, parser.Usage);
             }
             catch (Exception ex)
@@ -2163,7 +2401,7 @@ namespace AITeam
                 var wd = workdir.TrimEnd('\\') + "\\";
                 if (!full.StartsWith(wd, StringComparison.OrdinalIgnoreCase) || full.IndexOf("\\.aiteam\\", StringComparison.OrdinalIgnoreCase) >= 0) return;
                 var name = full.Substring(wd.Length);
-                if (!readOnly) lock (sync) writtenFiles.Add(full);
+                if (!readOnly) lock (sync) { writtenFiles.Add(full); ObserveWorkFile(full, "도구 기록"); }
                 if (readOnly) { Violate(agent, "파일을 고치면 안 되는 단계(계획·검토·보고)에서 '" + name + "'을 고쳤어요", taskId); return; }
                 TaskItem t; lock (sync) t = tasks.FirstOrDefault(x => x.Id == taskId);
                 if (t != null && t.ReadOnly) { Violate(agent, "파일을 고치지 않기로 한 조사·확인 업무에서 '" + name + "'을 고쳤어요 (동시에 일하는 팀원과 겹칠 수 있음)", taskId); return; }
@@ -2210,6 +2448,7 @@ namespace AITeam
                     st["promptFull"] = prompt; st["historyBlock"] = historyBlock; st["images"] = imageAttachments; st["reworkRounds"] = reworkRounds;
                     st["toolsPrepared"] = toolsPrepared; st["openResults"] = OpenResults; st["chatter"] = Chatter; st["crossCheck"] = CrossCheckRecovery; st["preset"] = Preset;
                     st["writtenFiles"] = writtenFiles.ToList(); st["soloReviewEffort"] = soloReviewEffort;
+                    SaveWorkEvidence(st);
                     st["modelSettings"] = modelSettings.ToDictionary(kv => kv.Key, kv => (object)new Dictionary<string, object> { { "model", kv.Value[0] }, { "effort", kv.Value[1] } });
                 st.Remove("events");
                 var path = Path.Combine(workdir, ".aiteam", runId, "board.json");

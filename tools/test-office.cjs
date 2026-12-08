@@ -20,7 +20,7 @@ const exit = vm.runInNewContext(
   office.slice(office.indexOf('  function decide('), office.indexOf('  function poseOf(')) +
   '({decide, step})'
 );
-const worker = { present: true, leave: { kind: 'vacation' }, x: 120, y: 316, path: [[124, 316]], walkT: 0 };
+const worker = { present: true, leave: { kind: 'vacation' }, x: 120, y: 316, path: [[122, 316], [124, 316]], walkT: 0 };
 exit.decide(worker);
 assert.equal(worker.dest, 'exit');
 assert.equal(worker.visible, true);

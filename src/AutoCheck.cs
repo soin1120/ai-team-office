@@ -16,7 +16,7 @@ namespace AITeam
         const long MaxCheckBytes = 2 * 1024 * 1024;
         const int MaxAutoIssues = 30;
 
-        internal static List<Dictionary<string, object>> AutoCheck(string workdir, IEnumerable<string> written, IEnumerable<TaskItem> taskList, long started = 0)
+        internal static List<Dictionary<string, object>> AutoCheck(string workdir, IEnumerable<string> written, IEnumerable<TaskItem> taskList, long started = 0, IDictionary<string, string> encodingBefore = null)
         {
             var issues = new List<Dictionary<string, object>>();
             var tasksNow = taskList.ToList();
@@ -69,7 +69,9 @@ namespace AITeam
                 int bad = Array.FindIndex(lines, l => l.IndexOf('�') >= 0);
                 if (bad >= 0)
                 {
-                    bool existing = started > 0 && fi.CreationTimeUtc < Epoch.AddMilliseconds(started);
+                    string before;
+                    bool existing = encodingBefore == null ? started > 0 && fi.CreationTimeUtc < Epoch.AddMilliseconds(started)
+                        : encodingBefore.TryGetValue(full, out before) && SameEncodingEvidence(full, before);
                     add(existing ? "MINOR" : "MAJOR", task, name, "글자가 깨져 있어요 (UTF-8로 읽을 수 없는 부분)", name + ":" + (bad + 1) + " " + Clip(lines[bad]),
                         existing ? "기존 파일의 인코딩을 참고로 확인해 주세요" : "UTF-8로 다시 저장하고 깨진 문장을 원래 내용으로 복구해 주세요");
                 }

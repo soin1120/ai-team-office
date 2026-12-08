@@ -6,7 +6,11 @@
 
 ## 1. GET /api/state?since=N (기존 + 추가)
 ```
-phase: idle|planning|approval|working|review|summary|elevation|done|stopped|failed
+phase: idle|planning|approval|working|review|review_waiting|needs_input|summary|elevation|done|stopped|failed
+helpRequests[]: 대기 질문. category가 "review"면 답변 후 해당 검토를 이어서 한다.
+timings[]: { stage, reason, ms, call }  // 단계 경과시간과 개별 AI 호출, 병렬 호출 시간은 합산해 전체 경과시간과 별도로 표시한다.
+fileChanges[]: { path, source }        // 화면에는 최대 200개. fileChangeCount는 전체 목록 크기다.
+trackingIncomplete: 감시·초기 조사 한계로 누락 가능성이 있음을 표시한다.
 leader: 현재 팀장 id (작업 중 바뀔 수 있음 — 팀장 교대 시 이벤트 kind "leader")
 elevation: null | { taskId, agent, what, detail }   // phase=="elevation"일 때 관리자 권한 요청 모달을 띄운다
 mcp: { ready: bool, missing: ["hwp", ...], report: "문장" }
@@ -17,7 +21,14 @@ agentState[id]: {
   quotaOut: bool,          // 사용량 바닥
   mood: "busy"|"idle"|"away"
 }
-events[]: { seq, ts, agent, kind, text, detail?, task? }
+events[]: { seq, ts, agent, kind, text, detail?, task?, to?, act? }
+  to: 말을 건 상대 팀원 id 또는 "all"(회의 전체). 자기 자신에게는 붙지 않는다
+  act: 말 — gather·dismiss·present·assign·agree·question·concern·answer·handoff·issue·pass·accept·fixed·rebut·ruling
+       도구 — read·edit·run·web·tool·plan (CLI 출력의 실제 도구 호출에서만)
+  kind 추가: "meeting"(회의 소집·해산)
+meeting: null | { topic, attendees[], speaker?, to?, seq? }   // 서버가 실제 회의를 연 동안만. 픽셀 사무실은 이때만 회의실로 간다
+agentState[id] 추가: activity(최근 25초 실제 도구 행동), talkTo(최근 12초 말 건 상대), inMeeting
+boardSig: 업무판 서명. GET /api/state?since=N&board=<boardSig>가 같으면 tasks·issues·planSummary·contract·finalSummary·finalReport·finalBrief·fileChanges·timings·helpRequests·violations를 빼고 보낸다(화면은 이전 값을 이어 씀)
   kind 추가: "leader"(팀장 교대), "leave"(휴가·복귀), "elevation"(관리자 권한 요청/결과)
 tasks[]: 기존 + effort, effortWhy, prevOwner, denials[], attempts
 ```
@@ -67,6 +78,12 @@ tasks[]: 기존 + effort, effortWhy, prevOwner, denials[], attempts
   - claude 세션: 사용자/클로드 메시지 텍스트만 (도구 호출 제외)
 - (기존) GET /api/runs, /api/runlog 는 그대로 둔다.
 
+## 4-2. 스킬 (SKILL.md 폴더)
+- GET /api/skills → `{ dir, library: [ { name, description, dir, on: { claude, codex, gemini } } ], found: [ { agent, name, description, dir, inLibrary } ] }`
+- POST /api/skills/import `{ path }` (스킬 폴더·SKILL.md·스킬 여러 개가 든 상위 폴더) · /api/skills/create `{ name, description }` · /api/skills/toggle `{ name, agent, on }` · /api/skills/remove `{ name }` → `{ skills, error?, report? }`
+- 보관함: %LOCALAPPDATA%\AITeam\skills, 켜고 끈 상태: skills.json. 클로드는 %LOCALAPPDATA%\AITeam\claude-skills-plugin 을 --plugin-dir로, 코덱스 ~/.agents/skills, 제미나이 ~/.gemini/config/skills 에 복사(.aiteam-managed 표시 파일)
+- POST /api/run 추가: `meeting: bool`(착수 회의, 기본 true), `soloReviewEffort`에 "auto"(결과물이 작으면 low, 아니면 medium)
+
 ## 5. MCP
 - GET /api/mcp → `{ ready, missing: [...], python: bool, report }`
 - POST /api/mcp-install → 설치·등록 후 `{ ok, report }` (오래 걸릴 수 있음 → 화면은 진행 표시)
@@ -81,6 +98,7 @@ tasks[]: 기존 + effort, effortWhy, prevOwner, denials[], attempts
 ## 8. 사무실 API (office.js가 제공, ui.html이 호출) — 2026-12-04부터 픽셀 2D 사무실
 - 픽셀 사무실은 `officeAPI.pixel = true`와 `officeAPI.hairStyles()`(머리 모양 목록)를 제공한다. 개발 빌드(`-Development`)에서만 `officeAPI.debug()`로 위치와 목적지를 확인할 수 있다.
 - 휴가·반차·조기 퇴근 때 캐릭터는 출입구에 도착하면 사라진다. 움직임을 끈 경우는 즉시 이동한다. 버튼 줄은 사무실 머리말 아래에 배치한다.
+- `node tools/serve-office-smoke.cjs`로 로컬 화면 검증 서버를 연다. 첫 보내기는 폴더 선택 취소, 두 번째는 검토 대기와 답변 재개를 재현한다. 휴가 버튼으로 이동과 숨김을 확인할 수 있다. 이 서버는 실제 AI나 사용자 세션에 연결하지 않는다.
 - 그림 데이터: `src/pixelPack.json` (원본 `vendor/pixtuoid/sprites`, 다시 만들기: `node tools/build-pixel-pack.js`)
 - `window.updateOfficeScene(agentState, events, state, extra)` — 기존. agentState[id].leave / fatigue / quotaOut / busy 를 보고 행동을 정한다.
 - `window.officeAPI` 기존 기능 유지(getProfile, setProfile, resetProfile, uploadModel, clips, hasModel, clearModel, room, setRoom, view, firstPerson, lounge, isLounge, xray, portrait, select, defaults, agents)

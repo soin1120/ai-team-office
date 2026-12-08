@@ -61,9 +61,10 @@ namespace AITeam
                 return 1;
             }
 
-            bool error =(scenario == "retry" || scenario == "revise" || scenario == "reject") && id == "claude" && n == 1 || scenario == "help" && !input.Contains("TEST_ANSWER");
+            bool quota = scenario == "review-quota" && codex;
+            bool error = quota || (scenario == "retry" || scenario == "revise" || scenario == "reject") && id == "claude" && n == 1 || scenario == "help" && !input.Contains("TEST_ANSWER");
             object result;
-            if (error) result = "test connection interrupted";
+            if (error) result = quota ? "You've hit your usage limit." : "test connection interrupted";
             else if (proposal) result = new { cause = "fixture 오류", plan = input.Contains("REVISE_REQUIRED") ? "REVISED_PLAN" : "INITIAL_PLAN", evidence = new[] { "fixture 오류 원문 확인" }, checks = new[] { "fixture 결과 대조" } };
             else if (peer || verify)
             {
@@ -71,11 +72,12 @@ namespace AITeam
                 Thread.Sleep(200);
                 result = new { approved = !reject, reason = reject ? "REVISE_REQUIRED" : "fixture 근거 확인", evidence = new[] { "fixture 검사" }, concerns = reject ? new[] { "REVISE_REQUIRED" } : new string[0], alternative = reject ? "REVISE_REQUIRED" : "" };
             }
-            else if (input.Contains("검토 담당") || input.Contains("지난 검토에서 확인하지 못한 항목만")) result = new { summary = "검토 확인", verified = scenario != "review-incomplete" && (scenario != "review-retry" || n > 1), checks = new[] { "fixture 파일을 읽어 결과 확인" }, issues = new object[0] };
+            else if (input.Contains("검토 담당") || input.Contains("지난 검토에서 확인하지 못한 항목만") || input.Contains("사용자 답변: REVIEW_ANSWER")) result = new { summary = "검토 확인", verified = (scenario != "review-incomplete" || input.Contains("사용자 답변: REVIEW_ANSWER")) && (scenario != "review-retry" || n > 1), checks = new[] { "fixture 파일을 읽어 결과 확인" }, issues = new object[0] };
             else result = new { completion = new { done = true, completed = new[] { "fixture 처리" }, remaining = new string[0], evidence = new[] { "fixture 내용 확인" }, question = "" } };
             var resultText = result is string ? (string)result : Json.Stringify(result);
             if (!(result is string) && resultText.Contains("\"completion\"")) resultText = "■ 결과\nFIXTURE_REPORT\n```json\n" + resultText + "\n```";
-            if (codex) Console.WriteLine(Json.Stringify(new { type = "item.completed", item = new { type = "agent_message", text = resultText } }));
+            if (codex && error) Console.WriteLine(Json.Stringify(new { type = "error", message = resultText }));
+            else if (codex) Console.WriteLine(Json.Stringify(new { type = "item.completed", item = new { type = "agent_message", text = resultText } }));
             else if (gemini) Console.WriteLine(Json.Stringify(new { @event = "result", result = new { status = error ? "ERROR" : "SUCCESS", response = resultText } }));
             else Console.WriteLine(Json.Stringify(new { type = "result", subtype = error ? "error" : "success", is_error = error, result = resultText, num_turns = 1,
                 permission_denials = scenario == "resolveddenial" ? new object[] { new { tool_name = "mcp__fixture__read", tool_use_id = "fixture-denial" } } : new object[0] }));
@@ -107,10 +109,66 @@ namespace AITeam
             }
         }
 
+        // 근거 있는 움직임: 착수 회의는 실제 발언으로만, 말은 상대가 기록되고, 도구 호출만 행동이 된다
+        static void CheckMeetingAndTalk()
+        {
+            var t = Fixture("meeting"); AddPeers(t);
+            t.tasks.Clear();
+            t.tasks.Add(new TaskItem { Id = "T1", Owner = "codex", Title = "fixture-a", Detail = "fixture-a" });
+            t.tasks.Add(new TaskItem { Id = "T2", Owner = "gemini", Title = "fixture-b", Detail = "fixture-b" });
+            t.Kickoff(true);
+            var ev = t.events.ToList();
+            Check(ev.Any(e => e.Kind == "meeting" && e.Act == "gather") && ev.Any(e => e.Kind == "meeting" && e.Act == "dismiss"), "착수 회의: 모였다가 해산");
+            Check(ev.Count(e => e.Task == "회의" && e.Kind == "say" && (e.Agent == "codex" || e.Agent == "gemini") && e.To == "claude") == 2, "착수 회의: 팀원 둘이 팀장에게 실제로 의견을 말함");
+            Check(ev.Any(e => e.Kind == "assign" && e.To == "codex") && ev.Any(e => e.Kind == "assign" && e.To == "gemini"), "분담 설명은 담당에게 한 말로 기록");
+            Check(!t.meetingActive && t.State(0)["meeting"] == null, "회의가 끝나면 회의 상태 해제");
+            var solo = Fixture("meeting-solo"); solo.tasks[0].Status = "todo"; solo.Kickoff(true);
+            Check(!solo.events.Any(e => e.Kind == "meeting"), "담당이 한 명이면 회의실에 모이지 않음");
+            var sig = (string)t.State(0, null)["boardSig"];
+            Check(!t.State(0, sig).ContainsKey("tasks") && t.State(0, "stale").ContainsKey("tasks"), "업무판이 그대로면 폴링 응답에서 뺌");
+            t.Log("claude", "tool", "파일 읽기: a.txt"); Check(t.events.Last().Act == "read" && t.events.Last().To == null, "도구 호출 → 실제 행동(read)");
+            t.Log("claude", "review", "검토할게요"); Check(t.events.Last().Act == null, "말만으로는 행동을 지어내지 않음");
+            t.Log("codex", "say", "x", null, "T1", "codex"); Check(t.events.Last().To == null, "자기 자신에게 한 말은 상대 없음");
+        }
+
         internal static void CleanupReliabilityData(string root)
         {
             if (Directory.Exists(root)) Directory.Delete(root, true);
             Check(!Directory.Exists(root), "테스트 임시 폴더 정리");
+        }
+
+        static void CheckWorkEvidence()
+        {
+            var t = Fixture("work-evidence");
+            var deep = Path.Combine(t.workdir, "a", "b", "c", "d", "e"); Directory.CreateDirectory(deep);
+            var legacy = Path.Combine(t.workdir, "legacy.txt"); File.WriteAllBytes(legacy, new byte[] { 0xb0, 0xa1 });
+            var damaged = Path.Combine(t.workdir, "damaged.txt"); File.WriteAllText(damaged, "기존 UTF-8");
+            t.StartWorkTracking(false);
+            try
+            {
+                var generated = Path.Combine(deep, "generated.txt"); File.WriteAllText(generated, "새 파일");
+                File.WriteAllBytes(damaged, new byte[] { 0xb0, 0xa1 });
+                for (int i = 0; i < 120; i++)
+                {
+                    lock (t.sync) if (t.changeEvidence.ContainsKey(generated)) break;
+                    Thread.Sleep(25);
+                }
+                Check(t.ProducedFiles().Contains(generated) && t.changeEvidence[generated] == "파일 변경 감지", "깊은 폴더의 스크립트 출력 감지와 출처 기록");
+                var findings = AutoCheck(t.workdir, new[] { legacy, damaged }, t.tasks, Now(), t.initialEncoding);
+                Check(findings.Any(i => Json.Str(i, "file") == "legacy.txt" && Json.Str(i, "severity") == "MINOR")
+                    && findings.Any(i => Json.Str(i, "file") == "damaged.txt" && Json.Str(i, "severity") == "MAJOR"), "작업 전후 인코딩을 비교해 새 손상을 구분");
+                var sid = Guid.NewGuid().ToString();
+                t.agentSessions["claude|T1"] = sid;
+                t.pendingNotes.Add("새 지시");
+                t.inFlightNotes["T1"] = "전달 중인 지시";
+                var path = Path.Combine(t.workdir, ".aiteam", t.runId, "board.json");
+                t.SaveSnapshot();
+                var restored = Fixture("restored-work-evidence");
+                restored.RestoreWorkEvidence(Json.Parse(File.ReadAllText(path)));
+                Check(restored.SessionOf("claude", "T1") == sid && restored.pendingNotes.SequenceEqual(new[] { "새 지시" })
+                    && restored.inFlightNotes["T1"] == "전달 중인 지시", "프로그램 재시작에 필요한 세션과 추가 지시를 파일에서 복원");
+            }
+            finally { t.StopWorkTracking(); }
         }
 
         static void CheckDecemberChanges()
@@ -122,9 +180,21 @@ namespace AITeam
             Check(Json.Str(second, "args").Contains("--resume") && !Json.Str(second, "input").Contains("검토 담당"), "같은 검토 세션에 미확인 항목 지시만 전달");
             Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "review-incomplete");
             t = Fixture("review-incomplete");
-            bool incomplete = false;
-            try { t.Review(); } catch (InvalidOperationException) { incomplete = true; }
-            Check(incomplete && t.tasks.Count == 1 && File.ReadAllText(Path.Combine(t.workdir, "claude-calls.txt")) == "2", "미완료가 계속되면 한 번만 재검토 후 대기");
+            var waiting = t;
+            bool rework = true; Exception reviewError = null;
+            var reviewWorker = new Thread(() => { try { rework = waiting.Review(); } catch (Exception ex) { reviewError = ex; } }) { IsBackground = true };
+            reviewWorker.Start();
+            string reviewQuestion = null;
+            for (int i = 0; i < 200 && reviewQuestion == null; i++)
+            {
+                lock (waiting.sync) reviewQuestion = waiting.helpRequests.Keys.FirstOrDefault();
+                if (reviewQuestion == null) Thread.Sleep(25);
+            }
+            Check(reviewQuestion != null && t.phase == "review_waiting" && t.Busy && t.tasks.Count == 1
+                && File.ReadAllText(Path.Combine(t.workdir, "claude-calls.txt")) == "2", "미완료가 계속되면 검토 대기로 표시");
+            Check(t.AnswerHelp(reviewQuestion, "REVIEW_ANSWER") == null && reviewWorker.Join(8000) && reviewError == null && !rework
+                && t.tasks.Count == 1 && File.ReadAllText(Path.Combine(t.workdir, "claude-calls.txt")) == "3", "답변 후 검토만 이어서 처리");
+            Check(t.timings.Any(x => Json.Str(x, "stage") == "재검토 호출" && Json.Str(x, "reason").Contains("사용자 답변")), "재검토 소요 시간과 재개 이유 기록");
 
             Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "solo-effort");
             t = Fixture("solo-effort"); AddPeers(t);
@@ -133,6 +203,13 @@ namespace AITeam
             var artifact = Path.Combine(t.workdir, "artifact.txt"); File.WriteAllText(artifact, "result"); t.writtenFiles.Add(artifact);
             Check(!t.Review() && File.ReadAllText(Path.Combine(t.workdir, "codex-1.json")).Contains("model_reasoning_effort=low")
                 && NormalizeReviewEffort(null) == "medium" && NormalizeReviewEffort("high") == "high", "단독 검토 강도는 실행 인자에 적용되고 기본 보통");
+
+            Environment.SetEnvironmentVariable("AITEAM_TEST_SCENARIO", "review-quota");
+            t = Fixture("review-quota"); AddPeers(t); t.soloRun = true;
+            artifact = Path.Combine(t.workdir, "artifact.txt"); File.WriteAllText(artifact, "result"); t.writtenFiles.Add(artifact);
+            Check(!t.Review() && File.Exists(Path.Combine(t.workdir, "gemini-1.json")) && !File.Exists(Path.Combine(t.workdir, "claude-1.json")), "검토자 교대 때 실행자 제외");
+
+            CheckWorkEvidence();
 
             Check(Priority.All(id => !IsQuota("업무 한도 / exhausted / HTTP 429 / quota", id))
                 && IsQuota("You've hit your limit · resets 8pm", "claude")
@@ -201,6 +278,7 @@ namespace AITeam
 
         public static void RunReliabilityTests()
         {
+            CheckMeetingAndTalk();
             CheckDecemberChanges();
             var a = new TaskItem { Id = "T1", Files = new List<string> { "src/a.cs" } };
             var b = new TaskItem { Id = "T2", Files = new List<string> { "src/../src/A.cs:12" } };

@@ -200,6 +200,7 @@ import PACK from './pixelPack.json';
       seat, x: seat[0], y: seat[1], path: [], dest: 'desk', pose: 'seated', walkT: 0, facing: 'front',
       busy: false, present: true, inTeam: true, leave: null, leader: false, task: '', taskTitle: '',
       activity: null, bubble: null, status: '', drones: [], mood: 'idle', idleSince: performance.now(),
+      inMeeting: false, visit: null, // 실제 회의 참석 여부, 말을 걸러 간 상대 { target, until }
     });
   }
 
@@ -214,8 +215,10 @@ import PACK from './pixelPack.json';
     if (e.kind === 'web' || /^웹 (검색|읽기)/.test(t) || /^mcp__/.test(t)) return d('research', '🌐', /^mcp__/.test(t) ? cut(t.split('__')[1], 14) + ' 조회 중' : '"' + cut(after, 20) + '" 찾는 중');
     if (/^파일 읽기/.test(t)) return d('library', '📖', (base(after) || '파일') + ' 읽는 중');
     if (/^(내용 검색|파일 찾기)/.test(t)) return d('library', '🔍', '"' + cut(after, 18) + '" 찾는 중');
-    if (['plan', 'assign', 'drone'].includes(e.kind) || /^계획:/.test(t)) return d('meeting', '📋', e.kind === 'drone' ? '보조에게 맡기는 중' : '계획 세우는 중');
-    if (e.kind === 'review') return d('meeting', '🔎', '검토하는 중');
+    // 계획·검토는 혼자 하는 생각이라 자기 자리에서. 회의실은 서버가 실제 회의(state.meeting)를 열었을 때만 간다
+    if (e.to) return null; // 누군가에게 한 말은 아래 '말 걸기'에서 처리
+    if (['plan', 'assign', 'drone'].includes(e.kind) || /^계획:/.test(t)) return d('desk', '📋', e.kind === 'drone' ? '보조에게 맡기는 중' : '계획 세우는 중');
+    if (e.kind === 'review') return d('desk', '🔎', '검토하는 중');
     if (e.kind === 'approval' || e.kind === 'elevation') return d('desk', '🙋', '확인이 필요해요');
     if (e.kind === 'tool') return d('desk', '🔧', cut(t, 30));
     return null;
@@ -297,7 +300,8 @@ import PACK from './pixelPack.json';
   function tipText(w) {
     const r = ROOMS[w.dest === 'mydesk' ? 'desk' : w.dest] || ROOMS.desk;
     const lines = [(w.leader ? '👑 ' : '') + w.profile.nick + ' · ' + (w.status || '')];
-    lines.push('📍 ' + (w.leave && GONE.has(w.leave.kind) ? '사무실 밖' : r.name));
+    const visiting = w.dest.startsWith('visit:') && workers.get(w.dest.slice(6));
+    lines.push('📍 ' + (w.leave && GONE.has(w.leave.kind) ? '사무실 밖' : visiting ? visiting.profile.nick + '에게 말하러 감' : w.dest === 'meeting' && w.inMeeting ? '회의실 (회의 중)' : r.name));
     if (w.activity) lines.push((w.activity.icon || '·') + ' ' + w.activity.bubble + (w.activity.task ? '  [' + w.activity.task + ']' : ''));
     if (w.taskTitle) lines.push('📌 ' + (w.task ? w.task + ' ' : '') + w.taskTitle);
     if (w.drones.length) lines.push('🛸 보조 ' + w.drones.length + '명: ' + cut(w.drones[w.drones.length - 1], 40));
@@ -311,6 +315,12 @@ import PACK from './pixelPack.json';
   let loungeAll = false;
   function spotFor(w, dest) {
     if (dest === 'desk' || dest === 'mydesk') return w.seat;
+    if (dest.startsWith('visit:')) {
+      // 말을 걸러 간 상대 옆 (상대가 책상이면 책상 옆, 다른 방이면 그 자리 옆)
+      const o = workers.get(dest.slice(6)); if (!o) return w.seat;
+      const side = AGENTS.indexOf(w.id) < AGENTS.indexOf(o.id) ? -20 : 20;
+      return nearestWalkable(...cellOf(o.x + side, o.y + 6)).map(c => c * CELL + 4);
+    }
     const list = SPOTS[dest] || SPOTS.lounge, i = AGENTS.indexOf(w.id) % list.length;
     return list[i];
   }
@@ -334,6 +344,10 @@ import PACK from './pixelPack.json';
     const now = performance.now();
     if (w.leave && w.leave.kind === 'rest') return goTo(w, 'lounge');
     if (loungeAll) return goTo(w, AGENTS.indexOf(w.id) === 2 ? 'coffee' : 'lounge');
+    // 실제 회의(서버가 연 회의에 참석) → 회의실
+    if (w.inMeeting) return goTo(w, 'meeting');
+    // 방금 누군가에게 말을 걸었으면(지적 전달·결과 넘김·답변) 그 사람에게 걸어가서 말한다
+    if (w.visit && now < w.visit.until) { const o = workers.get(w.visit.target); if (o && o.visible) return goTo(w, 'visit:' + o.id); }
     const act = w.activity && now - w.activity.at < 25000 ? w.activity : null;
     if (act && w.busy) return goTo(w, act.room === 'desk' ? 'desk' : act.room);
     if (w.busy) return goTo(w, 'desk');
@@ -343,10 +357,16 @@ import PACK from './pixelPack.json';
   }
   function step(w, dt) {
     if (!w.path.length) { w.walkT = 0; return; }
-    const [tx, ty] = w.path[0], dx = tx - w.x, dy = ty - w.y, dist = Math.hypot(dx, dy), sp = 46 * dt;
-    if (dist <= sp) { w.x = tx; w.y = ty; w.path.shift(); }
-    else { w.x += dx / dist * sp; w.y += dy / dist * sp; }
-    w.facing = Math.abs(dy) > Math.abs(dx) ? (dy < 0 ? 'back' : 'front') : 'front';
+    let remaining = 46 * dt;
+    while (w.path.length && remaining > 0) {
+      const [tx, ty] = w.path[0], dx = tx - w.x, dy = ty - w.y, dist = Math.hypot(dx, dy);
+      if (dist > 0) w.facing = Math.abs(dy) > Math.abs(dx) ? (dy < 0 ? 'back' : 'front') : 'front';
+      if (dist > remaining) {
+        w.x += dx / dist * remaining; w.y += dy / dist * remaining;
+        break;
+      }
+      w.x = tx; w.y = ty; w.path.shift(); remaining -= dist;
+    }
     w.walkT += dt;
   }
   function poseOf(w, t) {
@@ -358,6 +378,7 @@ import PACK from './pixelPack.json';
     }
     if (atDesk) return w.busy ? ['typing_' + (Math.floor(t / 0.13) % 2), 'front'] : ['seated', 'front'];
     if (w.dest === 'lounge' || w.dest === 'meeting') return ['seated', 'front'];
+    if (w.dest.startsWith('visit:')) return ['standing', 'front'];
     if (w.dest === 'coffee') return ['holding_coffee', 'front'];
     return ['standing', 'front'];
   }
@@ -462,6 +483,10 @@ import PACK from './pixelPack.json';
   requestAnimationFrame(frame);
 
   // ───────────── 화면에서 받는 상태 ─────────────
+  // 말의 종류(서버 이벤트 act) → 말풍선 아이콘. 걸어가서 말하는 종류는 WALK_ACTS
+  const TALK_ICON = { gather: '📣', dismiss: '👋', present: '🗺', assign: '📌', agree: '👍', question: '❓', concern: '⚠', answer: '💬',
+    handoff: '📨', issue: '📝', pass: '👌', accept: '🙆', fixed: '✅', rebut: '🙋', ruling: '⚖' };
+  const WALK_ACTS = new Set(['handoff', 'issue', 'pass', 'accept', 'fixed', 'rebut', 'ruling', 'assign']);
   let lastSeq = 0, lastRun = null;
   window.updateOfficeScene = (agentState = {}, events = [], state = null, extra = {}) => {
     const now = performance.now();
@@ -475,6 +500,8 @@ import PACK from './pixelPack.json';
       w.drones = Array.isArray(s.drones) ? s.drones : [];
       w.leave = s.leave && ['vacation', 'halfday', 'early', 'rest'].includes(s.leave.kind) ? s.leave : null;
       w.leader = !!(state && state.leader === w.id && state.runId);
+      w.inMeeting = !!(s.inMeeting || (state && state.meeting && (state.meeting.attendees || []).includes(w.id)));
+      if (w.visit && now > w.visit.until) w.visit = null;
       if (s.concern && s.concern !== w.lastConcern) { w.lastConcern = s.concern; say(w, '⚠ ' + s.concern.replace(/^우려\s*:\s*/, ''), 12000, 'concern'); }
       w.status = w.leave ? LEAVE_TITLE[w.leave.kind] : w.busy ? '일하는 중' : '기다리는 중';
     }
@@ -484,6 +511,17 @@ import PACK from './pixelPack.json';
       lastSeq = e.seq;
       const w = workers.get(e.agent); if (!w) {
         if (e.kind === 'handoff') { const m = String(e.text).match(/^(\S+)\s*→\s*(\S+)/); const a = m && [...workers.values()].find(x => x.name === m[1]), b = m && [...workers.values()].find(x => x.name === m[2]); if (a && b && Date.now() - e.ts < 8000) flights.push({ a: [a.x, a.y - 30], b: [b.x, b.y - 30], start: performance.now() }); }
+        continue;
+      }
+      const fresh = Date.now() - e.ts < 15000;
+      // 누군가에게 한 말: 상대에게 걸어가서(회의 중이면 그 자리에서) 말풍선으로 보여 준다
+      if (e.to && fresh) {
+        const o = e.to !== 'all' ? workers.get(e.to) : null;
+        const icon = TALK_ICON[e.act] || '💬';
+        const line = String(e.text || '').split('\n')[0].replace(/^\S+\s*→\s*\S+\s*·\s*/, '');
+        say(w, icon + ' ' + (o ? '→ ' + o.profile.nick + ': ' : '') + line, e.act === 'gather' || e.act === 'dismiss' ? 6000 : 9000, '');
+        if (o && !(w.inMeeting && o.inMeeting) && WALK_ACTS.has(e.act)) w.visit = { target: o.id, until: now + 12000 };
+        if (o && e.act === 'handoff') flights.push({ a: [w.x, w.y - 30], b: [o.x, o.y - 30], start: performance.now() });
         continue;
       }
       const act = describe(e);

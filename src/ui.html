@@ -348,7 +348,7 @@
   .evline .more { font-size: 11px; padding: 1px 8px; color: var(--muted); }
   .evline .detailbox { flex-basis: 100%; margin: 2px 0; }
   .evline.grp { color: var(--muted); border: 1px dashed var(--line2); }
-  .evline.handoff, .evline.assign { background: color-mix(in srgb, var(--system) 8%, transparent); color: var(--sys-ink); }
+  .evline.handoff, .evline.assign, .evline.meeting { background: color-mix(in srgb, var(--system) 8%, transparent); color: var(--sys-ink); }
   .evline.leader { background: color-mix(in srgb, var(--gold-ink) 11%, transparent); border: 1px solid color-mix(in srgb, var(--gold-ink) 30%, transparent); color: var(--gold-ink); font-weight: 600; }
   .evline.leave { background: color-mix(in srgb, var(--warn) 9%, transparent); color: var(--warn-ink); }
   .evline.approval, .evline.elevation { background: color-mix(in srgb, var(--warn) 11%, transparent); color: var(--warn-ink); }
@@ -558,6 +558,7 @@
 
 <div id="mcpBanner"></div>
 <div id="helpPanel" style="padding:0 16px"></div>
+<details id="runEvidence" hidden style="margin:0 16px 4px"><summary>단계별 시간과 변경 파일</summary><div id="runEvidenceBody"></div></details>
 
 <main>
   <div class="col">
@@ -645,11 +646,12 @@
             <label>실행 방식 <select id="runMode"><option value="">기본 (한 명이 끝까지 + 다른 AI가 검토)</option><option value="team">팀 작업 (업무를 나눠 동시에)</option><option value="quick">팀장이 간단히 수정</option><option value="reply">답변만</option></select></label>
             <label title="작업 종류를 고르면 그 종류의 지침과 모듈(MCP·도구)이 팀원 모두에게 전달돼요.">작업 종류 <select id="preset"><option value="">없음 (일반)</option></select> <button class="small ghost" id="presetEdit" type="button">프리셋 관리</button></label>
             <label>팀 검토 <select id="reviewMode"><option value="simple">간단히 (1명)</option><option value="thorough">꼼꼼히 (관점별 동시 검토 + 보고서)</option></select></label>
-            <label>단독 교차 검토 강도 <select id="soloReviewEffort"><option value="low">낮음</option><option value="medium" selected>보통</option><option value="high">높음</option></select></label>
+            <label>단독 교차 검토 강도 <select id="soloReviewEffort" title="자동: 결과물이 작으면(파일 2개 이하·40KB 이하) 낮음, 크면 보통으로 검토해요."><option value="auto" selected>자동 (작으면 낮음)</option><option value="low">낮음</option><option value="medium">보통</option><option value="high">높음</option></select></label>
             <label title="이 대화를 이어서 말할 때, 같은 대화 안에서 했던 일만 기억해요. 다른 대화 내용은 섞지 않아요."><input type="checkbox" id="remember" checked> 이어서 말할 때 이 대화 기억하기 <span id="memInfo"></span></label>
             <label title="'팀 작업' 방식에서 업무 분담안을 먼저 보여 드리고 승인받아요."><input type="checkbox" id="approve"> 계획 보고 승인받고 진행 (팀 작업)</label>
             <label title="일이 끝나면 만든 웹페이지는 크롬으로, 문서(한/글·PPT·엑셀·PDF)는 기본 프로그램으로 바로 띄워요."><input type="checkbox" id="openResults" checked> 끝나면 결과 바로 띄우기</label>
             <label title="켜면 팀원이 일하는 중간중간 사람처럼 말해서 3D 사무실 말풍선이 풍성해져요. 그만큼 출력 토큰을 더 써요. (우려 사항은 꺼도 표시돼요)"><input type="checkbox" id="chatter"> 팀원 수다 (진행 중 말하기 · 토큰 더 씀)</label>
+            <label title="'팀 작업'에서 업무를 둘 이상에게 나눴을 때, 회의실에 모여 팀원이 자기 업무에 실제로 의견(동의·질문·우려)을 말하고 팀장이 답해요. 반대가 없으면 바로 끝나요(보통 30초~1분, 팀원당 짧은 호출 1번)."><input type="checkbox" id="meeting" checked> 착수 회의 (팀 작업 때 팀원이 의견 말하기)</label>
             <label title="기본(꺼짐): 오류가 나면 같은 팀원이 오류 내용을 보고 한 번 더 해 보고, 그래도 안 되면 여쭤봐요. 켜면 실패한 팀원이 대안을 쓰고 다른 AI 둘이 검토·결과 확인까지 해요(느리고 토큰을 많이 써요)."><input type="checkbox" id="crossCheck"> 실패하면 다른 AI가 대안 교차 검토 (느림·토큰 많이 씀)</label>
             <label title="기본(꺼짐)은 품질 우선: 가장 잘할 팀원이 맡고 팀장도 직접 일해요. 켜면 클로드는 계획·지시서·검토만 하고 실행은 팀원이 해요(클로드 토큰 절약)."><input type="checkbox" id="thinkOnly"> 팀장은 생각만 (토큰 절약)</label>
             <label title="팀장이 업무마다 낮음/보통/높음을 정하고, 실패하면 한 단계 올려 다시 해요."><input type="checkbox" id="autoEffort" checked> 강도 자동 조절</label>
@@ -699,8 +701,11 @@
 
 <div class="modal" id="setup"><div class="sheet">
   <h3>⚙ 팀원 설정</h3>
-  <div class="muted" style="font-size:13px">이 PC에 설치되고 로그인된 AI만 팀에 들어올 수 있어요. 한 명만 있어도 괜찮아요. 설치·로그인은 직접 해 주셔야 하는데, 버튼을 누르면 명령이 복사된 PowerShell 창이 열려요.</div>
+  <div class="muted" style="font-size:13px">이 PC에 설치되고 로그인된 AI만 팀에 들어올 수 있어요. 한 명만 있어도 괜찮아요. 버튼을 누르면 설치·로그인 창이 열리고, 브라우저에서 로그인만 하면 창은 저절로 닫히고 바로 반영돼요.</div>
   <div id="agentRows"></div>
+  <h4>🧩 스킬 (Skills)</h4>
+  <div class="muted" style="font-size:12px">SKILL.md가 들어 있는 폴더를 보관함에 넣고 팀원마다 켜고 끌 수 있어요. 클로드는 실행할 때 켜진 스킬만 붙이고, 코덱스(~/.agents/skills)·제미나이(~/.gemini/config/skills)에는 켜면 복사, 끄면 지워요(직접 넣어 둔 스킬은 건드리지 않아요). 팀장은 계획할 때 누가 어떤 스킬을 쓸 수 있는지 보고 업무를 나눠요.</div>
+  <div id="skillsBox"></div>
   <h4>📏 규칙 파일</h4>
   <div id="setupRules"></div>
   <div class="row" style="margin-top:16px"><span class="sp"></span><button id="recheck">다시 확인</button><button class="primary" id="closeSetup">닫기</button></div>
@@ -784,11 +789,11 @@ const NAME = { claude: '클로드', codex: '코덱스', gemini: '제미나이', 
 const ENGINE = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Antigravity CLI' };
 const INIT = { claude: 'C', codex: 'X', gemini: 'G' };
 const ROLE = { claude: '설계 · 검토 담당', codex: '개발 담당', gemini: '자료 조사 · 테스트 담당' };
-const ICON = { start: '▶', say: '💬', plan: '🗺', assign: '📌', handoff: '📨', done: '✅', review: '🔍', approval: '🖐', memory: '🧠', concern: '⚠', error: '⚠', progress: '·', group: '🔧', info: '·', leader: '👑', leave: '🗓', elevation: '🛡', violation: '🚨', drone: '🛸', debate: '⚖' };
+const ICON = { start: '▶', say: '💬', plan: '🗺', assign: '📌', handoff: '📨', meeting: '🪑', done: '✅', review: '🔍', approval: '🖐', memory: '🧠', concern: '⚠', error: '⚠', progress: '·', group: '🔧', info: '·', leader: '👑', leave: '🗓', elevation: '🛡', violation: '🚨', drone: '🛸', debate: '⚖' };
 const ST = { todo: '기다리는 중', doing: '하는 중', done: '끝났어요', failed: '잘 안 됐어요', blocked: '막혔어요', stopped: '멈췄어요', permission: '🔒 권한 기다리는 중' };
 const EFF = { low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대' };
 const ORDER = ['claude', 'codex', 'gemini'];
-const NATURAL = new Set(['start', 'say', 'plan', 'assign', 'handoff', 'done', 'review', 'approval', 'memory', 'concern', 'leader', 'leave', 'elevation', 'violation', 'drone', 'debate']);
+const NATURAL = new Set(['start', 'say', 'plan', 'assign', 'handoff', 'meeting', 'done', 'review', 'approval', 'memory', 'concern', 'leader', 'leave', 'elevation', 'violation', 'drone', 'debate']);
 const PHASE_SAY = { idle: '편하게 일을 맡겨 주세요', planning: '팀장이 요청을 읽고 일을 나누는 중이에요', approval: '계획을 세웠어요. 한번 봐 주세요', working: '다들 맡은 일을 하고 있어요', review: '서로 결과를 꼼꼼히 보는 중이에요', summary: '보고서를 정리하고 있어요', elevation: '관리자 권한이 필요해서 기다리고 있어요', done: '다 끝났어요. 결과를 확인해 보세요', stopped: '하던 일을 멈췄어요', failed: '일이 잘 안 풀렸어요. 로그를 한번 봐 주세요' };
 let agents = [], events = [], lastSeq = 0, runId = null, state = null, usage = null;
 let leaves = {}, mcp = null, mcpInstalling = false, mcpHidden = false;
@@ -805,7 +810,8 @@ async function post(url, body) {
   try { return await r.json(); } catch { return {}; }
 }
 const workdir = () => $('workdir').value.trim();
-const busyPhase = ph => ['planning', 'working', 'review', 'approval', 'summary', 'elevation', 'needs_input'].includes(ph);
+const busyPhase = ph => ['planning', 'working', 'review', 'approval', 'summary', 'elevation', 'needs_input', 'review_waiting'].includes(ph);
+PHASE_SAY.review_waiting = '작업 완료 · 검토 대기';
 PHASE_SAY.needs_input = '필요한 답변을 기다리고 있어요. 남은 업무는 보존돼 있어요';
 ST.recovering = '원인 확인·복구 중';
 let toastTimer;
@@ -924,7 +930,7 @@ function renderSetup() {
     all.append(el('div', 'h', '🧰 빠진 팀원 한 번에 준비하기'),
       el('div', 'muted', '버튼을 누르면 설명이 적힌 창이 열리고, 공식 설치 → 로그인까지 순서대로 진행돼요. 중간에 브라우저가 열리면 로그인만 해 주세요.'));
     const b = el('button', 'primary', '▶ ' + missing.map(a => NAME[a.id]).join('·') + ' 설치하고 로그인하기');
-    b.onclick = () => post('/api/install', { agents: ['missing'] }).then(r => toast(r.error || '설치 창을 열었어요. 끝나면 자동으로 다시 확인할게요.')).catch(e => toast(e.message));
+    b.onclick = () => post('/api/install', { agents: ['missing'] }).then(r => { toast(r.error || '설치 창을 열었어요. 브라우저에서 로그인만 하면 창은 저절로 닫히고 바로 반영돼요.'); if (!r.error) watchLogin(); }).catch(e => toast(e.message));
     all.append(b);
   } else all.append(el('div', 'h', '✅ 세 팀원 모두 준비됐어요'));
   $('agentRows').replaceChildren(all, share, ...ORDER.map(id => {
@@ -936,16 +942,90 @@ function renderSetup() {
     (WHY[id] || []).forEach(t => row.append(el('div', 'muted', '· ' + t)));
     if (!a.ready) {
       const b = el('button', 'small', a.installed ? '🔑 로그인하기' : '⬇ 설치하고 로그인하기');
-      b.onclick = () => post('/api/install', { agents: [id] }).then(r => toast(r.error || NAME[id] + ' 설치 창을 열었어요')).catch(e => toast(e.message));
+      b.onclick = () => post('/api/install', { agents: [id] }).then(r => { toast(r.error || (a.installed ? NAME[id] + ' 로그인 창을 열었어요. 브라우저에서 로그인만 하면 창은 저절로 닫혀요.' : NAME[id] + ' 설치 창을 열었어요')); if (!r.error) watchLogin(); }).catch(e => toast(e.message));
       row.append(b);
       const d = el('details'); d.append(el('summary', null, '직접 하고 싶다면 (명령어)'), el('code', null, a.install || ''), el('code', null, a.login || '')); row.append(d);
     }
     return row;
   }));
 }
+// 로그인·설치 창을 연 뒤에는 설정 창을 닫아도 4초마다 서버가 이미 가진 목록만 읽어 반영한다 (CLI 실행 없음. 실제 확인은 서버가 로그인 정보 파일이 바뀔 때만 함)
+let loginWatch = 0;
+function watchLogin() {
+  if (loginWatch) return;
+  const until = Date.now() + 20 * 60000;
+  loginWatch = setInterval(() => {
+    if (Date.now() > until) { clearInterval(loginWatch); loginWatch = 0; return; }
+    const before = agents.filter(a => a.ready).length;
+    loadAgents(false).then(() => {
+      const now = agents.filter(a => a.ready).length;
+      if (now > before) toast('로그인이 확인됐어요. 바로 쓸 수 있어요.');
+      if (agents.every(a => a.ready || !a.installed)) { clearInterval(loginWatch); loginWatch = 0; }
+    }).catch(() => {});
+  }, 4000);
+}
 // 설정 창이 열려 있는 동안 8초마다 설치 상태를 다시 확인 (설치 창에서 끝나면 자동 반영)
 setInterval(() => { if ($('setup').classList.contains('show') && agents.some(a => !a.ready)) loadAgents(true).then(renderSetup).catch(() => {}); }, 8000);
-const showSetup = () => { renderSetup(); renderRules($('setupRules')); $('setup').classList.add('show'); };
+const showSetup = () => { renderSetup(); renderRules($('setupRules')); loadSkills(); $('setup').classList.add('show'); };
+
+// ── 스킬 (SKILL.md 폴더) ──
+let skills = null, skillsBusy = false;
+async function loadSkills() { const r = await getJSON('/api/skills'); skills = r && typeof r === 'object' ? r : { library: [], found: [] }; renderSkills(); }
+async function skillCall(url, body, okMsg) {
+  if (skillsBusy) return; skillsBusy = true; renderSkills();
+  try {
+    const r = await post(url, body);
+    if (r.error) toast(r.error, 5000); else if (r.report || okMsg) toast(r.report || okMsg, 4500);
+    if (r.skills) skills = r.skills;
+  } catch (e) { toast(e.message); }
+  skillsBusy = false; renderSkills();
+}
+function renderSkills() {
+  const box = $('skillsBox'); if (!box) return;
+  if (!skills) { box.replaceChildren(el('div', 'muted', '스킬을 찾는 중이에요…')); return; }
+  const lib = skills.library || [], found = (skills.found || []).filter(f => !f.inLibrary);
+  const nodes = [];
+  if (!lib.length) nodes.push(el('div', 'muted', '보관함이 비어 있어요. 아래에서 이 PC의 AI들이 이미 가진 스킬을 넣거나, 스킬 폴더를 골라 추가해 보세요.'));
+  lib.forEach(k => {
+    const row = el('div', 'agent-row'), h = el('div', 'h');
+    h.append(el('b', null, '🧩 ' + k.name), el('span', 'sp'));
+    ORDER.forEach(id => {
+      const lab = el('label', 'muted'); lab.style.marginLeft = '8px';
+      const cb = el('input'); cb.type = 'checkbox'; cb.checked = !!(k.on || {})[id]; cb.disabled = skillsBusy;
+      cb.onchange = () => skillCall('/api/skills/toggle', { name: k.name, agent: id, on: cb.checked });
+      lab.append(cb, document.createTextNode(' ' + NAME[id])); h.append(lab);
+    });
+    const del = el('button', 'ghost small', '빼기'); del.disabled = skillsBusy; del.style.marginLeft = '8px';
+    del.onclick = () => { if (confirm(`'${k.name}' 스킬을 보관함에서 뺄까요?\n코덱스·제미나이에 복사해 둔 것도 지워요. (원래 있던 폴더는 그대로예요)`)) skillCall('/api/skills/remove', { name: k.name }); };
+    h.append(del); row.append(h, el('div', 'muted', k.description || '(설명 없음)'));
+    nodes.push(row);
+  });
+  if (found.length) {
+    const fold = el('details', 'fold'); fold.append(el('summary', null, '🔎 이 PC의 AI들이 이미 가진 스킬 ' + found.length + '개 — 보관함에 넣으면 다른 팀원도 써요'));
+    found.forEach(f => {
+      const r = el('div', 'row'); r.style.margin = '4px 0';
+      const add = el('button', 'small', '보관함에 넣기'); add.disabled = skillsBusy;
+      add.onclick = () => skillCall('/api/skills/import', { path: f.dir }, `'${f.name}'을(를) 보관함에 넣고 팀원 모두에게 켰어요`);
+      r.append(el('span', 'owner ' + f.agent, NAME[f.agent] || f.agent), el('b', null, ' ' + f.name), el('span', 'muted', ' ' + (f.description || '').slice(0, 90)), el('span', 'sp'), add);
+      fold.append(r);
+    });
+    nodes.push(fold);
+  }
+  const addRow = el('div', 'row'); addRow.style.marginTop = '8px';
+  const pick = el('button', 'small', '📁 스킬 폴더 골라서 추가'); pick.disabled = skillsBusy;
+  pick.onclick = async () => { const r = await post('/api/pickfolder', {}).catch(() => null); if (r?.path) skillCall('/api/skills/import', { path: r.path }, '스킬을 보관함에 넣었어요'); };
+  const mk = el('button', 'small', '✏ 새 스킬 만들기'); mk.disabled = skillsBusy;
+  mk.onclick = () => {
+    const name = prompt('스킬 이름 (영문 소문자·숫자·하이픈, 예: hwp-report)'); if (!name) return;
+    const desc = prompt('언제 이 스킬을 쓰는지 한 문장으로 (AI가 이 설명을 보고 스킬을 고릅니다)'); if (!desc) return;
+    skillCall('/api/skills/create', { name, description: desc }, '스킬을 만들었어요. 메모장에서 SKILL.md 내용을 채워 주세요');
+  };
+  const open = el('button', 'ghost small', '보관함 폴더 열기'); open.onclick = () => skills.dir && post('/api/open', { path: skills.dir }).catch(() => {});
+  addRow.append(pick, mk, el('span', 'sp'), open);
+  nodes.push(addRow);
+  if (skills.report) nodes.push(el('div', 'muted', skills.report));
+  box.replaceChildren(...nodes);
+}
 $('btnSetup').onclick = showSetup;
 $('closeSetup').onclick = () => $('setup').classList.remove('show');
 $('recheck').onclick = async () => { $('recheck').disabled = true; $('recheck').textContent = '확인하는 중…'; await Promise.all([loadAgents(true), loadMcp()]); $('recheck').disabled = false; $('recheck').textContent = '다시 확인'; };
@@ -1142,7 +1222,7 @@ $('run').onclick = async () => {
     }
     const body = { prompt: text, workdir: workdir(), attachments: ids, mode: $('runMode').value,
       approve: $('approve').checked, review: $('reviewMode').value, soloReviewEffort: $('soloReviewEffort').value, openResults: $('openResults').checked, chatter: $('chatter').checked, crossCheck: $('crossCheck').checked, preset: $('preset').value,
-      thinkOnly: $('thinkOnly').checked, autoEffort: $('autoEffort').checked,
+      thinkOnly: $('thinkOnly').checked, autoEffort: $('autoEffort').checked, meeting: $('meeting').checked,
       agents: chosen(), leader: $('leader').value, auto: $('auto').checked, settings: modelCfg() };
     if (previous) { body.previous = previous; body.remember = $('remember').checked; } else body.remember = false;
     const r = await post('/api/run', body);
@@ -1162,7 +1242,7 @@ $('run').onclick = async () => {
   finally { sending = false; $('run').disabled = false; updateComposer(); }
 };
 $('stop').onclick = () => { if (confirm('지금 하던 일을 멈출까요?')) post('/api/stop').catch(e => toast(e.message)); };
-['remember', 'approve', 'openResults', 'chatter', 'crossCheck', 'preset', 'reviewMode', 'soloReviewEffort', 'runMode', 'thinkOnly', 'autoEffort', 'auto'].forEach(id => {
+['remember', 'approve', 'openResults', 'chatter', 'meeting', 'crossCheck', 'preset', 'reviewMode', 'soloReviewEffort', 'runMode', 'thinkOnly', 'autoEffort', 'auto'].forEach(id => {
   const n = $(id), saved = localStorage.getItem('opt:' + id);
   if (saved != null) { if (n.type === 'checkbox') n.checked = saved === '1'; else n.value = saved; }
   n.onchange = () => localStorage.setItem('opt:' + id, n.type === 'checkbox' ? (n.checked ? '1' : '0') : n.value);
@@ -1636,6 +1716,7 @@ const fmtRunId = id => '업무_' + (id || '').replace(/^(\d{8})-(\d{6}).*$/, '$1
 const firstLine = (s, n) => { s = String(s || '').split('\n')[0]; return s.length > n ? s.slice(0, n) + '…' : s; };
 const SSTAT = { done: ['끝났어요', 'ok'], failed: ['잘 안 됐어요', 'err'], stopped: ['멈췄어요', 'err'], planning: ['계획 중', 'run'], working: ['하는 중', 'run'], review: ['검토 중', 'run'], approval: ['승인 기다림', 'warn'], summary: ['정리 중', 'run'], elevation: ['권한 기다림', 'warn'], permission: ['권한 기다림', 'warn'] };
 SSTAT.needs_input = ['답변 기다림', 'warn'];
+SSTAT.review_waiting = ['작업 완료 · 검토 대기', 'warn'];
 const sameDir = (a, b) => !!a && !!b && a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
 const sameSess = (a, b) => !!a && !!b && a.id === b.id && (a.kind || 'team') === (b.kind || 'team');
 const liveRunning = () => !!state?.runId && busyPhase(state.phase);
@@ -2051,7 +2132,7 @@ function groupEl(r) {
   }
   return row;
 }
-const LINE_KINDS = new Set(['handoff', 'assign', 'leader', 'leave', 'approval', 'elevation', 'memory', 'violation']);
+const LINE_KINDS = new Set(['handoff', 'meeting', 'assign', 'leader', 'leave', 'approval', 'elevation', 'memory', 'violation']);
 function msgEl(m, s, key) {
   const agent = m.agent || (s?.kind === 'claude' && m.role === 'agent' ? 'claude' : 'system');
   if (m.kind === 'report') {
@@ -2162,6 +2243,33 @@ $('elevOk').onclick = () => answerElevation(true);
 $('elevNo').onclick = () => answerElevation(false);
 
 let helpSignature = '';
+let evidenceSignature = '';
+function renderRunEvidence() {
+  const panel = $('runEvidence'), times = state?.timings || [], files = state?.fileChanges || [];
+  panel.hidden = !state?.runId || (!times.length && !files.length && !state.trackingIncomplete);
+  const count = state?.fileChangeCount ?? files.length;
+  const signature = JSON.stringify([state?.runId, times, files, count, state?.trackingIncomplete]);
+  if (signature === evidenceSignature) return;
+  evidenceSignature = signature;
+  const stages = new Map();
+  for (const row of times) {
+    const total = stages.get(row.stage) || { ms: 0, calls: 0 };
+    total.ms += row.ms;
+    total.calls += row.call ? 1 : 0;
+    stages.set(row.stage, total);
+  }
+  const nodes = [...stages].map(([name, value]) => el('div', 'muted',
+    name + ' · ' + (value.ms / 1000).toFixed(1) + '초' + (value.calls ? ' · ' + value.calls + '회' : '')));
+  if (state?.trackingIncomplete) nodes.push(el('div', 'muted', '변경 추적 범위가 일부 제한됐어요. 아래 목록에 빠진 파일이 있을 수 있어요.'));
+  const details = el('details');
+  details.append(el('summary', null, '호출 이유와 변경 파일 (' + count + '개)'));
+  for (const row of times.filter(t => t.call)) details.append(el('div', 'muted', row.reason + ' · ' + (row.ms / 1000).toFixed(1) + '초'));
+  if (files.some(f => f.source !== '도구 기록')) details.append(el('div', 'muted', '감지된 파일은 누가 수정했는지 확인이 필요할 수 있어요.'));
+  for (const file of files.slice(0, 200)) details.append(el('div', 'muted', file.source + ' · ' + file.path));
+  if (count > files.length) details.append(el('div', 'muted', '화면에는 처음 200개를 표시해요.'));
+  $('runEvidenceBody').replaceChildren(...nodes, details);
+}
+
 function renderHelp() {
   const requests = state?.helpRequests || [];
   const sig = requests.map(q => q.id).join('|');
@@ -2171,7 +2279,7 @@ function renderHelp() {
     const box = el('div', 'rule'); box.append(el('b', null, q.question));
     if (q.detail) { const details = el('details'); details.append(el('summary', null, '확인한 원인·시도한 방법'), el('pre', 'memo', q.detail)); box.append(details); }
     const answer = el('textarea'); answer.rows = 3; answer.placeholder = '확인한 설정, 필요한 자료 또는 진행할 방법을 적어 주세요'; answer.setAttribute('aria-label', '진행을 위한 답변');
-    const send = el('button', 'primary', '답변하고 이어서 진행');
+    const send = el('button', 'primary', q.category === 'review' ? '답변하고 검토 재개' : '답변하고 이어서 진행');
     send.onclick = async () => { if (!answer.value.trim()) { answer.focus(); return; } send.disabled = true; try { const r = await post('/api/help', { id: q.id, answer: answer.value }); if (r.error) throw new Error(r.error); send.textContent = '답변을 전달했어요'; } catch (e) { toast(e.message); send.disabled = false; } };
     box.append(answer, send); return box;
   }));
@@ -2182,12 +2290,13 @@ function renderHeader() {
   const ph = state.phase;
   $('phaseSay').textContent = PHASE_SAY[ph] || PHASE_SAY.idle;
   const steps = [['planning', '계획'], ...(state.needApproval ? [['approval', '승인']] : []), ['working', '분담 작업'], ['review', '검토'], ...(state.reviewMode === 'thorough' ? [['summary', '보고서']] : []), ['done', '완료']];
-  const cur = ph === 'elevation' ? 'working' : ph;
+  const cur = ph === 'review_waiting' ? 'review' : ph === 'elevation' ? 'working' : ph;
   const idx = steps.findIndex(p => p[0] === cur);
   if (!state.runId && (!ph || ph === 'idle')) $('phases').replaceChildren();
   else $('phases').replaceChildren(...steps.map(([k, label], i) => el('span', 'phase' + (k === cur ? ' on' : (idx > i || ph === 'done') ? ' past' : ''), k === cur && ph === 'elevation' ? '권한 기다림' : label)),
     ...(ph === 'stopped' || ph === 'failed' ? [el('span', 'phase bad', ph === 'stopped' ? '멈춤' : '잘 안 됨')] : []));
   if (state.startTs) { const s = Math.round(((state.endTs || state.now || Date.now()) - state.startTs) / 1000); $('elapsed').textContent = (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + `${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` + (state.endTs ? ' ✔' : ''); }
+  renderRunEvidence();
   const busy = busyPhase(ph);
   $('run').style.display = ''; $('stop').style.display = busy ? '' : 'none';
   $('previewBtn').style.display = state.hasIndex ? '' : 'none';
@@ -2195,13 +2304,21 @@ function renderHeader() {
 }
 
 // ── 주기적 갱신 ──
-let lastPhase = null, chatSig = '';
+let lastPhase = null, chatSig = '', srvBoard = '', ticking = false;
+// 업무판(업무·검토·보고·파일 변경·시간)이 그대로면 서버가 빼고 보내므로 이전 값을 이어 쓴다
+const BOARD_KEYS = ['tasks', 'issues', 'planSummary', 'contract', 'finalSummary', 'finalReport', 'finalBrief', 'fileChanges', 'timings', 'helpRequests', 'violations'];
 async function tick() {
-  let s = await getJSON('/api/state?since=' + lastSeq);
+  if (ticking) return; ticking = true;
+  try { await tick2(); } finally { ticking = false; }
+}
+async function tick2() {
+  let s = await getJSON('/api/state?since=' + lastSeq + (srvBoard && state ? '&board=' + encodeURIComponent(srvBoard) : ''));
   if (!s) return;
   let runChanged = false;
   const firstLoad = seenSeq < 0;
   if (s.runId !== runId) { runId = s.runId; events = []; lastSeq = 0; expanded.clear(); runChanged = true; s = await getJSON('/api/state?since=0'); if (!s) return; }
+  if (!('tasks' in s) && state) BOARD_KEYS.forEach(k => { if (k in state) s[k] = state[k]; });
+  srvBoard = s.boardSig || '';
   const wasNear = nearBottom();
   const prevPhase = state?.phase;
   state = s;
@@ -2242,6 +2359,11 @@ async function tick() {
   if (cardAgent && $('cardModal').classList.contains('show') && added.some(e => e.agent === cardAgent)) fillCard(false);
   if (lastPhase && busyPhase(lastPhase) && !busyPhase(s.phase)) { loadSessions(); loadUsage(); }
   lastPhase = s.phase;
+}
+// 일하는 중에는 0.8초, 쉬는 중에는 2.5초, 창이 가려져 있으면 4초마다
+function scheduleTick() {
+  const busy = state && busyPhase(state.phase);
+  setTimeout(async () => { await tick(); scheduleTick(); }, document.hidden ? 4000 : busy ? 800 : 2500);
 }
 
 renderSKinds(); renderSessions(); renderChat(true); updateComposer();
@@ -2295,7 +2417,7 @@ loadAgents(false).then(async () => {
   loadProjects(); checkGuide(); renderFolderName(); loadLeaves(); loadUsage();
   await Promise.all([loadSessions(), tick()]);
   restoreSel();
-  setInterval(tick, 800); setInterval(() => { loadUsage(); loadLeaves(); }, 10000); setInterval(() => { if (!document.hidden) loadSessions(); }, 20000);
+  scheduleTick(); setInterval(() => { loadUsage(); loadLeaves(); }, 10000); setInterval(() => { if (!document.hidden) loadSessions(); }, 20000);
   setTimeout(() => { ORDER.forEach(id => { try { portraits[id] = window.officeAPI?.portrait(id); } catch {} }); renderTeam(); checkOfficeFeatures(); }, 2500); });
 // 3D 사무실(office.js)이 늦게 뜰 수 있어서 기능 확인·테마 맞추기를 몇 번 더 해 본다
 let featTries = 0; const featTimer = setInterval(() => { checkOfficeFeatures(); if (++featTries > 20 || officeTheme === theme) clearInterval(featTimer); }, 1500);

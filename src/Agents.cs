@@ -64,7 +64,7 @@ namespace AITeam
             var c = new AgentInfo
             {
                 Id = "claude", Name = "클로드", Role = "생각하는 일: 요청 해석·설계·계획·정밀한 지시서 작성·검토·최종 보고 (사고력이 가장 좋지만 토큰이 비쌈)",
-                Install = "irm https://claude.ai/install.ps1 | iex", Login = "claude  (실행 후 /login, Pro 이상 구독)"
+                Install = "irm https://claude.ai/install.ps1 | iex", Login = "claude auth login  (Pro 이상 구독)"
             };
             c.Path = FindExe("claude", Path.Combine(home, ".local\\bin\\claude.exe"), Path.Combine(roaming, "npm\\claude.cmd"));
             if (c.Path != null)
@@ -164,6 +164,38 @@ namespace AITeam
                     }
             }
             catch { }
+        }
+
+        // 한 AI의 로그인 상태만 빠르게 확인 (로그인 창 자동 닫기·끊긴 로그인 자동 복구용)
+        public static bool CheckLogin(string id)
+        {
+            try
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                switch (id)
+                {
+                    case "claude":
+                        {
+                            var p = FindExe("claude", Path.Combine(home, ".local\\bin\\claude.exe"), Path.Combine(roaming, "npm\\claude.cmd"));
+                            if (p == null) return false;
+                            var r = RunQuick(p, "auth status", 15000);
+                            return Json.Str(Json.Extract(r.Item2), "loggedIn") == "True";
+                        }
+                    case "codex":
+                        {
+                            var p = FindExe("codex", Path.Combine(roaming, "npm\\codex.cmd"));
+                            if (p == null) return false;
+                            var r = RunQuick(p, "login status", 15000);
+                            return r.Item1 == 0 && r.Item2.IndexOf("Logged in", StringComparison.OrdinalIgnoreCase) >= 0;
+                        }
+                    case "gemini":
+                        return FindExe("agy", Path.Combine(local, "agy\\bin\\agy.exe")) != null && AgyLoggedIn(home);
+                }
+            }
+            catch { }
+            return false;
         }
 
         static bool AgyLoggedIn(string home)
@@ -294,8 +326,10 @@ namespace AITeam
             {
                 case "claude":
                     {
-                        // 스킬 목록을 빼서 매 실행마다 읽는 토큰을 줄인다 (팀원으로 일할 땐 필요 없음)
-                        var a = "-p --output-format stream-json --verbose --disable-slash-commands";
+                        // 스킬: 보관함에서 클로드에게 켠 스킬이 있으면 그 스킬만 담은 플러그인 폴더를 붙인다.
+                        //  하나도 없으면 예전처럼 스킬·명령 목록을 빼서 매 실행마다 읽는 토큰을 줄인다
+                        var plugin = Skills.ClaudePluginDir();
+                        var a = "-p --output-format stream-json --verbose" + (plugin != null ? " --plugin-dir " + Quote(plugin) : " --disable-slash-commands");
                         if (resume != null) a += " --resume " + resume;
                         else if (newSession != null) a += " --session-id " + newSession;
                         else a += " --no-session-persistence"; // 이어 쓸 일이 없는 호출은 기록을 남기지 않는다
